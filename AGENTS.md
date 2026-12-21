@@ -3,7 +3,7 @@
 ## Scope and workflow
 
 - The project delivers a Commerce API, an authenticated remote MCP server, and Genie, a web agent that orders through the same MCP tools as external clients. The competition brief in [REQUIREMENTS.md](REQUIREMENTS.md) and the supplied dataset define the contracts. See [ARCHITECTURE.md](ARCHITECTURE.md) and [PLAN.md](PLAN.md) for proposed policies and phase acceptance.
-- The architecture, Phase 1 foundation and Phase 2 implementation scope are approved. Complete only the current authorized phase, run its acceptance checks, update PLAN.md and relevant docs, explain the request flow and results, and wait for approval before the next phase. Obtain separate approval before any external deployment, including an early verification environment.
+- The Phase 4 checkout implementation is verified locally. Obtain approval before starting the Phase 5 MCP integration. Complete only the current authorized phase, run its acceptance checks, and update PLAN.md and relevant docs. Obtain separate approval before any external deployment, including an early verification environment.
 - Inspect the working tree before editing. Preserve supplied IDs, source data, and user changes. Obtain approval for destructive actions, credentials, external integrations, publishing, and deployment. Keep the public repository free of bundled dataset files until redistribution rights are confirmed.
 
 ## Architecture and coding
@@ -13,6 +13,7 @@
 - Use typed transport schemas, stable machine-readable errors, explicit transactions, migrations, and idempotent dataset ingestion. Derive ownership from verified credentials. Use server-owned prices and integer paise. Preserve order snapshots and relationships in PostgreSQL.
 - Keep modules small and tests focused on public entry points and real failure modes. Use lockfiles and pin compatible runtime and tool versions. Explain assumptions near the code that enforces them.
 - Apply schema changes through Alembic. Run destructive downgrade checks only on disposable databases or schemas. Validate both catalog formats before transactional seeding.
+- Keep the profile → cart → confirmation lock order for checkout. Store confirmation digests and bind approval evidence to a preview and channel. Preserve the first-party approval requirement and the distinct high-value approval when adding MCP or Genie.
 - Use live IST for opening-hours checks by default, with an explicit simulation switch and injectable test clock. Keep simulated order-status timing separate from delivery ETA. Persist applicable hard constraints before Genie applies a cart mutation and verify ordinary ordering through the eight mandatory MCP tools.
 - Use installed tooling and official documentation. Any additional Codex skill or external MCP integration requires a concrete blocker and owner approval.
 

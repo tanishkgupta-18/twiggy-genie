@@ -171,6 +171,7 @@ class ConstraintPatch(VersionCheck):
 class CartConstraints(BaseModel):
     max_total_paise: int | None
     effective_max_total_paise: int | None
+    approved_budget_paise: int | None
     diet: Diet | None
     exclude_allergens: list[str]
     max_eta_minutes: int | None

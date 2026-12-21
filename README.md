@@ -2,7 +2,7 @@
 
 Twiggy Genie is an AI food-ordering project for the India AI Open. A commerce backend serves a seeded restaurant catalog, carts and simulated orders. An authenticated remote MCP server exposes those operations to external assistants. Genie, the first-party web assistant, uses the same tools for natural-language discovery, cart revisions, checkout and order tracking.
 
-**Current status:** Phase 3 adds authenticated restaurant and menu discovery, availability and ETA, and versioned carts. The web UI remains a foundation page. Checkout, order lifecycle, MCP and Genie are later phases.
+**Current status:** Phase 4 adds explicit budget approval, secure checkout and durable order tracking and cancellation. The web UI remains a foundation page. MCP and Genie are later phases.
 
 - [Competition requirements](REQUIREMENTS.md)
 - [Architecture, API and MCP contracts](ARCHITECTURE.md)
@@ -61,10 +61,11 @@ Auth, data management and commerce use the settings below. Browser integration, 
 | `AUTH_LIMIT_PER_IP_PER_MINUTE`, `AUTH_LIMIT_GLOBAL_PER_MINUTE` | PostgreSQL-backed signup/login/refresh/logout quotas per operation. Defaults are 20 per IP and 120 across all clients per minute. |
 | `EVAL_TOKEN_ENABLED`, `EVAL_TOKEN_LIMIT_PER_IP_PER_MINUTE`, `EVAL_TOKEN_LIMIT_GLOBAL_PER_MINUTE` | Enable public test mint in the judging environment and bound tenant creation. |
 | `ALLOWED_WEB_ORIGINS`, `ALLOWED_MCP_HOSTS`, `ALLOWED_MCP_ORIGINS`, `MCP_INTERNAL_URL`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_API_BASE_URL` | Allowed auth request Origin values and future browser/MCP settings. Use exact origins and approved proxy settings when hosted. |
-| `GENIE_PREVIEW_ENCRYPTION_KEY`, `CONFIRMATION_TTL_SECONDS` | Planned preview credential and checkout expiry settings. |
+| `CONFIRMATION_TTL_SECONDS`, `GENIE_PREVIEW_ENCRYPTION_KEY` | Confirmation lifetime (default 300 seconds) and the future Genie preview encryption setting. |
 | `CATALOG_SERVICE_CLOCK`, `CATALOG_SIMULATED_LOCAL_TIME` | `live` defaults to actual Asia/Kolkata time. `simulation` requires an explicit local time. Both use the seeded open flag and opening hours, including overnight hours. |
 | `DELIVERY_SPEED_KMH`, `MIN_TRAVEL_MINUTES` | Travel uses a default speed of 20 km/h and takes at least one minute. |
-| `ORDER_SIMULATION_MODE`, `ORDER_ACCELERATED_STEP_SECONDS` | Separate settings for order-status progression. Accelerated mode shortens state transitions while delivery estimates still use prep and distance. |
+| `ORDER_SIMULATION_MODE`, `ORDER_ACCELERATED_STEP_SECONDS`, `ORDER_ACCEPT_SECONDS`, `ORDER_PREPARE_SECONDS` | Standard schedules default to acceptance after 15 seconds and preparation after 30 seconds. Accelerated schedules use a fixed interval per stage (default 5 seconds). Both modes keep the actual modeled ETA. |
+| `ORDER_SIMULATOR_ENABLED`, `ORDER_TICK_SECONDS` | Enable the startup/periodic order worker (default true), with a one-second polling interval by default. Tracking and cancellation also reconcile overdue transitions. |
 | `LLM_PROVIDER`, `GEMINI_MODEL`, `GEMINI_API_KEY` | Server-side provider configuration. Live runs use an authorized key and pin the model. |
 
 ## Accounts and profiles
@@ -110,7 +111,7 @@ and `error.request_id`. The evaluator bearer remains scoped for future MCP use.
 | DELETE /api/cart/items/{dish_id} | Removes the line. Send optional `expected_version` as a query parameter. |
 | POST /api/cart/replace | `{old_dish_id,new_dish_id,quantity,expected_version?}` replaces the old line atomically. If the replacement already exists, adds to its quantity. |
 | POST /api/cart/clear | Optional `{expected_version}` abandons the active cart and returns `{cart:null}`. Use this before switching restaurants. |
-| POST /api/cart/constraints | Persists supplied `max_total_paise`, `diet`, `exclude_allergens`, `max_eta_minutes`, spice bounds or `quantity_targets:[{dish_id,quantity}]`. Optional `expected_version`. Spending, diet, allergy, spice and ETA limits can be tightened here. Raising the effective budget requires the separate Phase 4 approval flow. |
+| POST /api/cart/constraints | Persists supplied `max_total_paise`, `diet`, `exclude_allergens`, `max_eta_minutes`, spice bounds or `quantity_targets:[{dish_id,quantity}]`. Optional `expected_version`. Limits can be tightened here. Raising the ceiling requires budget authorization. |
 
 The search uses saved diet, allergies and budget by default. Request filters can
 strengthen them. Every predicate must match the same eligible dish. A search
@@ -171,6 +172,59 @@ different restaurant returns a 409 with an action-oriented error. Failed
 mutations leave items and the version intact. A quantity decrease or removal
 is allowed when a profile change makes an existing basket incompatible.
 
+## Budget approvals, checkout and orders
+
+Use a web bearer for all of these routes. OpenAPI provides the typed schemas.
+
+| Method and path | Request and result |
+|---|---|
+| POST /api/cart/budget-confirmations | `{cart_id,expected_version,new_max_total_paise,action_id,acknowledged:true}` approves an increase for that cart revision and returns the versioned cart. Refresh the cart before retrying a stale approval. |
+| POST /api/orders/preview | Validates the active cart, returns a priced `cart`, `preview_ref`, `confirmation_id`, `expires_at` and `requires_extra_confirmation`. Replaces previous pending previews. |
+| POST /api/orders/approvals | `{preview_ref,stage,action_id}` records an explicit approval. `stage` is `approve` or `high_value`. Generate a fresh UUID for each user action. |
+| POST /api/orders | `{confirmation_id}` places the approved order and returns the historical order snapshot with HTTP 201. Outcomes include `APPROVAL_REQUIRED`, `HIGH_VALUE_APPROVAL_REQUIRED`, `CONFIRMATION_EXPIRED`, `CONFIRMATION_CONSUMED` and stale or changed preview errors. |
+| GET /api/orders | Own order history sorted by placement time and ID descending. Use `limit` and `offset`; `next_offset` is null at the end. |
+| GET /api/orders/{order_id} | Own order with immutable line names, prices and quantities, ETA, simulation mode, current status and effective status timestamps. |
+| POST /api/orders/{order_id}/cancel | Optional `{reason}`. Cancels during `PLACED` or `ACCEPTED`. Other states return `CANCELLATION_NOT_ALLOWED` after overdue events are applied. |
+
+The saved default is the starting ceiling, and an active cart can carry stricter
+limits. Search filters remain temporary. Budget approval advances the cart
+version, records the approved amount and invalidates old previews. It leaves
+the saved profile intact. Reapproval is required to exceed a saved default
+after the profile changes. Budget approval cannot authorize placement.
+
+Once the user has reviewed the returned preview, send the explicit approval.
+A payable of exactly ₹2,000 needs one approval. Above ₹2,000, get a distinct
+second confirmation for the same payable and send `high_value` with a different
+action ID. Place orders against the same unexpired preview. Any cart or
+profile edit, a replaced preview, or a changed catalog snapshot can require a
+new preview and new approval. Send the one-time ID in the JSON body and keep it
+out of URLs and logs. The database stores its digest. If the placement response
+is lost, use order history to reconcile the outcome.
+
+From the commerce example, inspect the active cart and preview before
+performing these explicit actions. The high-value step is a separate command
+for use only after the second user approval.
+
+```powershell
+$twiggyPreview = Invoke-RestMethod -Method Post -Uri "$twiggyApiBaseUrl/api/orders/preview" -Headers $twiggyHeaders
+$twiggyPreview.cart | Select-Object items,total_paise,eta_minutes
+# After the user approves the exact preview:
+$twiggyApproval = @{ preview_ref = $twiggyPreview.preview_ref; stage = 'approve'; action_id = [string][guid]::NewGuid() }
+Invoke-RestMethod -Method Post -Uri "$twiggyApiBaseUrl/api/orders/approvals" -Headers $twiggyHeaders `
+  -ContentType 'application/json' -Body ($twiggyApproval | ConvertTo-Json)
+# If requires_extra_confirmation is true, obtain a separate approval and submit
+# the same preview_ref with stage = 'high_value' and a new action_id.
+$twiggyOrder = Invoke-RestMethod -Method Post -Uri "$twiggyApiBaseUrl/api/orders" -Headers $twiggyHeaders `
+  -ContentType 'application/json' -Body (@{ confirmation_id = $twiggyPreview.confirmation_id } | ConvertTo-Json)
+Invoke-RestMethod -Uri "$twiggyApiBaseUrl/api/orders/$($twiggyOrder.id)" -Headers $twiggyHeaders
+```
+
+Use `ORDER_SIMULATION_MODE=accelerated` for a short demonstration. The status
+progresses from PLACED through ACCEPTED, PREPARING and OUT_FOR_DELIVERY to
+DELIVERED. Transition times are stored at placement. Restarts and multiple
+workers can catch up persisted orders, and cancelled orders stay cancelled. The
+simulated progression can finish before the separately returned estimated ETA.
+
 ## Evaluator token and MCP
 
 Set `EVAL_TOKEN_ENABLED=true` and start the local backend. In PowerShell, mint a fresh test user using the evaluator endpoint.
@@ -188,7 +242,7 @@ $twiggyEvalToken = (Invoke-RestMethod -Method Post `
   -ContentType 'application/json' -Body $twiggyEvalProfile).token
 ```
 
-The response is `{"token":"<bearer>"}`. The endpoint accepts `veg`, `jain`, `eggetarian` and `nonveg`. Each success creates a fresh evaluator profile and issues a `twiggy:mcp` audience token for future MCP use. Web APIs reject it. Phase 2 verifies the token with the MCP-facing validator. Remote MCP interoperability is a Phase 5 gate.
+The response is `{"token":"<bearer>"}`. The endpoint accepts `veg`, `jain`, `eggetarian` and `nonveg`. Each success creates a fresh evaluator profile and issues a `twiggy:mcp` audience token for future MCP use. Web APIs reject it. Remote MCP interoperability is a Phase 5 gate. Service-level tests of the future external checkout path require separate high-value attestation before placement. The external client remains responsible for displaying the preview and obtaining user consent.
 
 In MCP Inspector select **Streamable HTTP** and use `http://localhost:8000/mcp`, or the corresponding public HTTPS URL. In the server settings set the `Authorization` header to `Bearer <token>` using the test token above. Connect, then list tools. For a CLI discovery smoke check, replace `<pinned-version>` with the version verified in Phase 5. [Inspector connection settings](https://github.com/modelcontextprotocol/inspector/blob/main/docs/mcp-server-configuration.md) · [Inspector CLI guide](https://github.com/modelcontextprotocol/inspector/blob/main/clients/cli/README.md)
 
@@ -214,7 +268,7 @@ Preview before placement. A routine order at or below ₹2,000 and within the sa
 
 External clients are responsible for showing the user the snapshot and obtaining consent before presenting its single-use confirmation ID. For more than ₹2,000, show a separate high-value approval and call `acknowledge_high_value_order` before placement. Genie enforces both interactions through its authenticated conversation controller. A stale or expired preview requires a fresh one and new approval.
 
-Order preview, placement and tracking are planned for later phases.
+The commerce and order endpoints above work over REST. The tool names and Inspector steps describe the Phase 5 integration.
 
 ## Tests and evaluations
 
@@ -242,6 +296,7 @@ The implementation plan includes pytest for deterministic rules and integration 
 | Phase 2 data | Alembic revision 0001 migrated an empty disposable database, downgraded and upgraded. Repeated seed produced 120 restaurants and 3,000 dishes, with zero invalid or quarantined rows. |
 | Phase 2 auth and regressions | 42 tests passed against PostgreSQL 17.12, including the eight foundation tests. Ruff, strict mypy and compilation passed. Live Uvicorn verified signup, login, profile editing, refresh, logout and evaluator minting with web-scope rejection. Frontend checks and production build passed. |
 | Phase 3 commerce and regressions | 70 backend tests passed on PostgreSQL, including all 42 previous checks. Alembic revision 0002 upgraded, downgraded to 0001, upgraded again and matched the models. Live Uvicorn exercised all eight commerce routes against the supplied catalog, including a budget rejection with unchanged cart and version. Frontend checks and production build passed. |
+| Phase 4 checkout and lifecycle | 106 PostgreSQL-backed tests passed, including the 70 earlier checks. Revision 0003 upgraded, downgraded to 0002, re-upgraded and matched the models. Ten concurrent placements committed one order. Live HTTP verified ordinary cancellation and separate approvals for a ₹2,058 order, then a restarted worker persisted the complete timeline. Ruff, mypy, compilation and the frontend build passed. |
 | Real MCP client tests | Planned for Phase 5. |
 | Live task success, constraint violation count/rate, calls, latency, token usage and cost | Pending live evaluation. |
 | Evaluation failure, fix and measured rerun | Pending first real run. |

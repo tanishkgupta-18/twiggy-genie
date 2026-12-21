@@ -204,7 +204,14 @@ class Cart(Base):
             name="ck_carts_spice",
         ),
         UniqueConstraint("id", "restaurant_id", name="uq_carts_id_restaurant"),
+        UniqueConstraint("id", "user_id", name="uq_carts_id_owner"),
         UniqueConstraint("user_id", "version", name="uq_carts_user_version"),
+        CheckConstraint(
+            "(budget_override_paise IS NULL AND budget_override_profile_revision IS NULL) OR "
+            "(budget_override_paise > 0 AND budget_override_profile_revision IS NOT NULL "
+            "AND budget_override_paise IS NOT NULL AND budget_override_profile_revision >= 0)",
+            name="ck_carts_budget_override",
+        ),
         Index(
             "uq_carts_active_user",
             "user_id",
@@ -221,6 +228,8 @@ class Cart(Base):
     status: Mapped[str] = mapped_column(String(9), server_default="ACTIVE")
     version: Mapped[int] = mapped_column(BigInteger)
     max_total_paise: Mapped[int | None] = mapped_column(BigInteger)
+    budget_override_paise: Mapped[int | None] = mapped_column(BigInteger)
+    budget_override_profile_revision: Mapped[int | None]
     diet: Mapped[Diet | None] = mapped_column(
         Enum(
             Diet,

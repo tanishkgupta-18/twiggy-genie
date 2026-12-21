@@ -618,13 +618,12 @@ def test_cart_database_ownership_and_composite_restaurant_constraints(
 def test_cart_revision_downgrade_preserves_phase_two_schema(empty_postgres: Engine) -> None:
     run_migration(empty_postgres, "upgrade", "0001")
     before = set(inspect(empty_postgres).get_table_names())
-    run_migration(empty_postgres, "upgrade")
+    run_migration(empty_postgres, "upgrade", "0002")
     assert set(inspect(empty_postgres).get_table_names()) - before == {
         "carts",
         "cart_items",
         "cart_quantity_targets",
     }
-    run_migration(empty_postgres, "check")
     run_migration(empty_postgres, "downgrade", "0001")
     assert set(inspect(empty_postgres).get_table_names()) == before
     run_migration(empty_postgres, "upgrade")

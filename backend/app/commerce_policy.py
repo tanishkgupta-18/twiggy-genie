@@ -47,13 +47,13 @@ class DeliveryPolicy:
     def clock_mode(self) -> ClockMode:
         return self.settings.catalog_service_clock
 
-    def local_time(self) -> time:
+    def local_time(self, at: datetime | None = None) -> time:
         if self.clock_mode == "simulation":
             value = self.settings.catalog_simulated_local_time
             if value is None:
                 raise ValueError("A simulation time must be configured")
             return value
-        return self.clock().astimezone(IST).time()
+        return (at if at is not None else self.clock()).astimezone(IST).time()
 
     def travel(self, restaurant: Restaurant, location: Location) -> Travel:
         distance = haversine_km(location.lat, location.lng, restaurant.lat, restaurant.lng)

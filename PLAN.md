@@ -1,6 +1,6 @@
 # Twiggy Genie implementation plan
 
-**Status: Phase 3 commerce and cart management complete and verified locally.** Phase 4 awaits approval. External deployment and GitHub Actions verification require a separate release gate.
+**Status: Phase 4 checkout and order lifecycle complete and verified locally.** Phase 5 awaits approval. External deployment and GitHub Actions verification require a separate release gate.
 
 ## Repository and data inspection
 
@@ -56,7 +56,7 @@ Case 1 also requests spicy food and ETA ≤30 minutes. With minimum spice 4, veg
 | 1. Planning and foundation · locally complete | Applied approved revisions. Scaffolded FastAPI and Next.js, locked dependencies, configured local DB probes, test and lint tools, and CI. | Build/start, lint/types/format, HTTP and PostgreSQL checks passed locally. Early hosted backend verification is separately gated on deployment approval. |
 | 2. Database and auth · locally complete | Added Alembic revision 0001, transactional catalog import, accounts, sessions, profiles and evaluator minting. | Empty upgrade, downgrade/re-upgrade and schema check passed. Repeated import kept 120/3,000 source records. All four evaluator diets minted correctly scoped tokens. Token, identity, authorization and isolation tests passed. |
 | 3. Commerce · locally complete | Added authenticated search and menus, reusable availability and ETA, and transactional versioned carts. | Same-dish intersections, deterministic paging, exact and fallback ETA, catalog-priced totals, ownership, concurrency, rollback and earlier regressions passed locally. |
-| 4. Guardrails and orders · pending | Requires Phase 3. Enforce persisted constraints, durable confirmation, lifecycle, accelerated simulation and cancellation. | Allergy, diet, cap and ₹2,000 guards pass. Ten concurrent placements yield one order. Standard/accelerated schedules preserve the same ETA. Restart catch-up and cancellation races pass on PostgreSQL. |
+| 4. Guardrails and orders · locally complete | Added durable budget approvals and previews, atomic single-use checkout, history, cancellation and the persistent simulator. | Passed checkout and prior regressions, including 10 simultaneous placements with one commit, ₹2,000 edge, final placement closing boundary, rollback and lifecycle races. Verified local REST checkout and simulator restart. |
 | 5. MCP · pending | Requires Phase 4. Pin official SDK and Inspector, mount /mcp, verify bearer input and structured errors. Gate public deployment on approval. | Inspector discovers eight exact tool names and documented optional tools. Eval bearer works directly. Real client completes an ordinary order using mandatory tools only. Advanced constraints and denial cases work. After approved deployment, repeat against public /mcp. |
 | 6. Genie · pending | Requires Phase 5. Gemini adapter, LangGraph state, real MCP client, turn/approval routing and SSE. | Trace proves commerce uses MCP. Scripted asks/edits/swap and recovery pass. Live provider smoke runs. Model or tool output cannot approve, and two distinct actions are required above threshold. |
 | 7. Frontend · pending | Requires Phase 6. Account/onboarding, conversation, cart, confirmation and order views. Gate frontend deployment on approval. | Playwright verifies login, chat, cart, approvals, tracking, and loading/empty/error states on mobile and desktop. After approved deployment, smoke-test the primary workflow against the verified backend. |
@@ -265,3 +265,75 @@ Reproduction uses a disposable PostgreSQL instance, Alembic revision checks,
 the seed command, `TWIGGY_TEST_DATABASE_URL` for pytest and the PowerShell
 examples in [README.md](README.md#commerce-api). Verification used local ports
 55434 for PostgreSQL and 18003 for Uvicorn. Phase 4 requires separate approval.
+
+### Phase 4 completion record
+
+**Added files**
+
+```text
+backend/app/checkout.py
+backend/app/order_api.py
+backend/app/order_lifecycle.py
+backend/app/order_models.py
+backend/app/order_schemas.py
+backend/migrations/versions/0003_add_checkout_authorization_and_orders.py
+backend/tests/test_checkout.py
+backend/tests/test_order_lifecycle.py
+```
+
+**Updated files** include `.env.example`, `AGENTS.md`, `ARCHITECTURE.md`,
+`PLAN.md`, `README.md`, `backend/app/carts.py`,
+`backend/app/commerce_api.py`, `backend/app/commerce_policy.py`,
+`backend/app/commerce_schemas.py`, `backend/app/config.py`, `backend/app/main.py`,
+`backend/app/models.py`, `backend/migrations/env.py` and
+`backend/tests/test_commerce.py`. The prior cart migration regression explicitly
+targets revision 0002 before checking its downgrade. Dependencies, frontend source,
+assignment and fixture files were preserved.
+
+| Acceptance area | Actual local evidence |
+|---|---|
+| PostgreSQL migration | Revision `0003` adds `budget_approvals`, `order_confirmations`, `approval_events`, `orders`, `order_items` and `order_status_events` plus the cart budget-override fields. Upgrade from 0002, downgrade to 0002, re-upgrade and Alembic comparison passed on disposable PostgreSQL 17.12. The suite also builds from an empty isolated schema. |
+| Preview and identity | Accurate total and ETA, empty-cart rejection and zero orders from preview verified. Owner/channel scope, missing/invalid IDs, expiry, consumed IDs, replacement previews, stale cart/profile versions and changed catalog snapshot are covered. Source descriptions cannot influence policy. |
+| Budget and approvals | Authorized increases persist and stale, declined and cross-owner actions fail. A budget action cannot count as order approval. Exactly 200,000 paise needs an ordinary approval. At 210,000 paise, the test rejects missing or replayed second approval and accepts two distinct actions. The real-catalog smoke used 205,800 paise and both approvals. |
+| Atomic checkout and concurrency | Ten simultaneous attempts on PostgreSQL produced one order, one line and one initial event. Nine received `CONFIRMATION_CONSUMED`. A simulated failure after writes were flushed left no order, items or events, kept the confirmation unconsumed and the cart active, and permitted a valid retry. A duplicate insert was rejected by PostgreSQL. |
+| Lifecycle and cancellation | Standard and accelerated schedules preserve ETA. Tests cover every transition, restart catch-up, duplicate-free workers, race-safe cancellation and rejection at/after preparation. A cancelled order did not progress. Live Uvicorn completed checkout, cancellation, history, tracking and replay denial. After restart, the worker persisted all five states before the HTTP tracking request. |
+| Regression verification | 106 backend tests passed on PostgreSQL (36 Phase 4 checks plus the 70 earlier checks). Ruff, strict mypy over 34 files and Python compilation passed. Frontend Biome, TypeScript and production build passed. |
+| Scope | First-party REST and external-attestation service boundaries are implemented. MCP transport and Genie human approval integration await later phases. No external deployment or GitHub Actions run was performed. |
+
+**Technical walkthrough**
+
+1. `CheckoutService.preview` locks the owner and cart, reuses the shared cart
+   summary and requires all warnings to be resolved. It writes a snapshot with
+   the price, item and delivery facts used for consent. A random 32-byte
+   confirmation ID is returned, and the database keeps only its digest.
+   Expiry bounds the consent window. Version and profile revision comparisons
+   guard stale approvals even if a cart was cleared and recreated.
+2. `approve_budget` binds the cart, exact revision, explicit new amount and
+   action ID to the verified owner. The ceiling changes only for that cart.
+   A profile-bound override expires when the profile changes. This step
+   increments the version and invalidates previews.
+3. `approve` records an explicit action for a preview and stage. After
+   200,000 paise, placement also needs a second action ID. The external
+   service path records ordinary attestation when it places with the ID and
+   requires a separate high-value attestation. Only a future authenticated
+   MCP adapter can expose that path. The external caller controls whether
+   it actually obtained human consent. Genie will require the authenticated
+   conversation controller to prove its own human approval.
+4. `place_order` serializes on profile, cart and confirmation, reads locked
+   catalog records, verifies current details and rechecks availability at the
+   placement timestamp. It consumes the ID and persists all order facts,
+   line snapshots, initial status and cart completion in one transaction.
+   Copying unit prices keeps history independent of future catalog changes.
+   A version mismatch protects policy changes. Unique cart and confirmation
+   constraints protect against double checkout.
+5. `order_lifecycle.process_due_orders` uses the database's due timestamps,
+   commits each caught-up batch, and lets other workers skip locked rows.
+   Cancellation acquires the same order lock and reconciles the timeline first,
+   so a delayed worker cannot extend the cancellation window. Cancelled and
+   delivered orders have no next transition.
+
+Local verification used PostgreSQL on port 55435 and Uvicorn on port 18004.
+The [checkout examples](README.md#budget-approvals-checkout-and-orders) show
+how to reproduce the approval and placement flow. Keep confirmation bodies
+out of application and reverse proxy logs. Public hosting, provider configuration
+and the MCP client/Genie verification remain separate gates.

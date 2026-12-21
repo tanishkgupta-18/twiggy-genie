@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     catalog_simulated_local_time: time | None = None
     delivery_speed_kmh: float = Field(default=20.0, gt=0, le=200)
     min_travel_minutes: int = Field(default=1, ge=1, le=60)
+    confirmation_ttl_seconds: int = Field(default=300, ge=1, le=3600)
+    order_simulation_mode: Literal["standard", "accelerated"] = "standard"
+    order_accelerated_step_seconds: int = Field(default=5, ge=1, le=600)
+    order_accept_seconds: int = Field(default=15, ge=1, le=600)
+    order_prepare_seconds: int = Field(default=30, ge=2, le=1200)
+    order_simulator_enabled: bool = True
+    order_tick_seconds: float = Field(default=1.0, ge=0.05, le=60)
 
     @model_validator(mode="after")
     def check_service_clock(self) -> "Settings":
@@ -48,6 +55,8 @@ class Settings(BaseSettings):
             raise ValueError("CATALOG_SIMULATED_LOCAL_TIME is required in simulation mode")
         if value is not None and value.tzinfo is not None:
             raise ValueError("CATALOG_SIMULATED_LOCAL_TIME must be a local wall time")
+        if self.order_prepare_seconds <= self.order_accept_seconds:
+            raise ValueError("ORDER_PREPARE_SECONDS must follow ORDER_ACCEPT_SECONDS")
         return self
 
     @field_validator("database_url", "migration_database_url")

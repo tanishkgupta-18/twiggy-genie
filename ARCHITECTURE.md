@@ -45,8 +45,8 @@ Proposed repository layout uses `backend/app/{api,core,models,schemas,services,m
 
 Phase 2 implements `users`, `profiles`, `web_sessions`, `rate_limit_windows`,
 `restaurants` and `dishes` in Alembic revision `0001`. Phase 3 adds `carts`,
-`cart_items` and `cart_quantity_targets` in revision `0002`. Order,
-confirmation and conversation entities describe later phases. Relationships use UUID owners and
+`cart_items` and `cart_quantity_targets` in revision `0002`. Phase 4 adds durable checkout
+and order records in `0003`. Conversation entities describe a later phase. Relationships use UUID owners and
 source-string restaurant/dish IDs. PostgreSQL stores monetary amounts as bigint
 paise, profile diet as a checked string mapped to a Python enum, and auth
 timestamps as timezone-aware timestamps. Source availability and parsed local
@@ -65,6 +65,7 @@ erDiagram
     CART ||--o{ CART_QUANTITY_TARGET : constrains
     DISH ||--o{ CART_QUANTITY_TARGET : references
     CART ||--o{ CONFIRMATION : previews
+    CART ||--o{ BUDGET_APPROVAL : authorizes
     USER ||--o{ CUSTOMER_ORDER : owns
     RESTAURANT ||--o{ CUSTOMER_ORDER : serves
     CART ||--o| CUSTOMER_ORDER : converts
@@ -81,9 +82,10 @@ erDiagram
 |---|---|
 | Users, profiles, web sessions | UUID user PK, normalized unique login email, password hash, kind and timestamps. Profile PK/FK user ID, address, paired lat/lng, city, diet enum, normalized allergen array, optional default budget in paise, profile revision. Web session UUID, FK user, hashed rotating refresh credential, expiry and revoked time. Eval users get profile rows and no login credential. |
 | Restaurants, dishes | Source IDs as PKs, typed columns for source fields, FK dish to restaurant, parsed local open/close times, orderable metadata status. Index restaurants by city/cuisine and dishes by restaurant and diet. Use checks for coordinate ranges, valid enums, ratings, spice, monetary and prep ranges. Names are display text. Allergen arrays have a validated seven-label domain and no duplicates. |
-| Carts, cart items, cart quantity targets | UUID cart and owner FK, optional restaurant FK, `ACTIVE/ORDERED/ABANDONED`, positive owner-scoped version, UTC creation/update timestamps, optional maximum total in paise, optional diet, allergy exclusions, maximum ETA and spice bounds. A partial unique index permits one active cart per owner. Items and quantity targets use `(cart_id,dish_id)` primary keys and composite foreign keys to the cart and dish, both paired with the same restaurant ID. Quantities are 1–99. The budget-approval record is planned for Phase 4. |
-| Confirmations, approval events | UUID internal confirmation PK, unique digest of a random opaque ID, cart and owner FK, revision, profile revision, immutable sorted preview snapshot and payable, approval channel, expiry, invalidation/consumption timestamps. Approval events store owner, confirmation, optional conversation, kind and unique action ID. Enforce one event per required stage and scoped ownership. Index pending confirmations by cart and expiry. |
-| Orders, order items, events | UUID order, owner/cart/restaurant FKs, unique cart and confirmation FKs, price and item-name snapshots, delivery snapshot, status, next transition time, ETA and timestamps. Item rows snapshot source ID, quantity, unit price, diet/allergens and name. Order events have one sequence per order and effective time; index history by owner/time and due work by status/time. Cancellation is terminal with a recorded reason. |
+| Carts, cart items, cart quantity targets | Owner-scoped, versioned active carts with stored diet, allergy, ETA, spice, budget and quantity constraints. Composite restaurant keys bind both item and target rows to the cart and matching dish. Quantities are 1–99. A cart may carry a default-budget override for one profile revision. |
+| `budget_approvals` | Same-owner cart foreign key, version, profile revision, original and approved ceilings, timestamp and per-owner unique action ID. One budget approval per displayed cart version. |
+| `order_confirmations`, `approval_events` | UUID preview reference, unique token digest, owner and cart-version binding, profile revision, canonical JSONB snapshot, exact total, channel, expiry, invalidation and consumption. One event per preview and stage. Per-owner action IDs are unique within the approval table. The service also rejects reuse across budget and checkout actions. |
+| `orders`, `order_items`, `order_status_events` | Unique cart and confirmation IDs, with a composite FK binding the order to the correct preview, cart and owner. Restaurant name, delivery and line item details are copied at placement. The schedule, status, due transition and ordered history persist. History is indexed by owner and creation time. An index over due transitions feeds the worker. |
 | Conversations, messages | UUID conversation plus owner, revision, typed workflow state and bounded turn reservation with expiry. Messages have role, turn ID, sequence, bounded text/structured display payload and status. Use unique turn/action IDs with per-owner lookup, and an owner/recent index. Keep current cart and approvals authoritative in their own tables. Historical preference analysis uses past orders initially. |
 
 Use UTC timestamps and preserve the open-hours timezone separately. Scope all reads and updates by owner and use same-owner composite references for irreversible records. Use explicit transactions and a consistent lock order: profile, cart, confirmation, order for related checkout writes. Profile edits and order/cart mutations serialize on the same owner. Workers lock order rows only. Use a database lease or idempotent mutation key for application retries where appropriate; placement relies on the unique cart and confirmation FKs. Replacement is one transaction. No transaction is held across an LLM call or a UI interaction.
@@ -172,7 +174,7 @@ REST JSON endpoints use `/api` and bearer auth except signup, login, session ref
 | GET /api/cart, POST /api/cart/items | Current cart → cart or null; add `{dish_id,quantity,expected_version?}` → updated cart. |
 | PATCH, DELETE /api/cart/items/{dish_id} | PATCH takes `{quantity,expected_version?}`. DELETE takes optional `expected_version` in the query. Both return the current cart summary. |
 | POST /api/cart/replace, /api/cart/clear | Replace with `{old_dish_id,new_dish_id,quantity,expected_version?}` → cart. Explicitly clear with optional `{expected_version}` → `{cart:null}`. |
-| POST /api/cart/constraints, /api/cart/budget-confirmations | Phase 3 constraints persist narrowing filters and explicit quantity targets. Raising the effective ceiling returns `BUDGET_CHANGE_REQUIRED`. Phase 4 will add the explicit budget confirmation action tied to a version. |
+| POST /api/cart/constraints, /api/cart/budget-confirmations | Constraints persist narrowing limits and explicit quantity targets. A budget increase requires `{cart_id,expected_version,new_max_total_paise,action_id,acknowledged:true}` on the budget authorization route. |
 | POST /api/orders/preview, /api/orders | Generate preview from current cart; place with `{confirmation_id}` and matching durable web approval evidence. Same checkout service as MCP. |
 | POST /api/orders/approvals | First-party user action `{preview_ref,stage,action_id}` → record matching first/second approval against current preview. Genie uses its conversation action endpoint below. |
 | GET /api/orders, /api/orders/{order_id} | Paged order history or order details, current status and timeline. |
@@ -256,33 +258,30 @@ Use a typed result union with `{ok:true,data:T}` or `{ok:false,error:{code,messa
 
 ```mermaid
 sequenceDiagram
-    participant U as User
-    participant G as Genie controller
-    participant M as MCP
-    participant D as Commerce and PostgreSQL
-    G->>M: preview_order
-    M->>D: Revalidate and persist expiring preview
-    D-->>G: Snapshot, confirmation ID, second-stage flag
-    G-->>U: Show items, payable, ETA and approval action
-    U->>G: Approve this preview
-    G->>D: Record bound first approval
+    participant U as Web client
+    participant A as Authenticated REST
+    participant D as Checkout and PostgreSQL
+    U->>A: POST /api/orders/preview
+    A->>D: Lock, validate and persist expiring preview
+    D-->>U: Cart, preview reference, one-time ID and expiry
+    U->>A: Approve preview reference with action ID
+    A->>D: Record first approval for the current revisions
     opt Payable above ₹2,000
-        G-->>U: Request separate high-value acknowledgement
-        U->>G: Approve the high-value total
-        G->>D: Record distinct second approval
+        U->>A: Acknowledge high value with a distinct action ID
+        A->>D: Record second approval on the same preview
     end
-    G->>M: place_order using the approved preview
-    M->>D: Lock, revalidate, consume and insert order
-    D-->>M: Committed order ID and status
-    M-->>G: Structured order result
-    G-->>U: Show order ID and status
+    U->>A: Place order with confirmation ID in JSON body
+    A->>D: Lock, revalidate, consume, create snapshots and commit
+    D-->>U: Order ID, immutable items and status
 ```
 
-Preview locks and validates the persisted cart, stores a snapshot of item IDs, quantities, prices, profile/cart revisions, constraints and payable, and returns a cryptographically random five-minute one-time ID. Only its digest stays in the confirmation table. Genie encrypts its transient copy in restricted server-side state using an established authenticated-encryption library and deletes the copy at completion or expiry. Transcript content stores the preview reference only. State is `PENDING → APPROVED → HIGH_VALUE_APPROVED (if needed) → CONSUMED`, with `EXPIRED` and `INVALIDATED` exits before consumption. New previews, edits and profile changes make existing previews stale. A price or availability change makes placement fail and requires a fresh preview and new approval.
+**Budget authorization.** Discovery limits live only in a search request. Cart constraints and the saved default apply independently. An authenticated budget action binds the amount, action UUID, cart ID, expected version and current profile revision. It records the previous effective limit and the new ceiling, advances the version and invalidates pending previews in one transaction. A new cart ceiling above the saved default carries a per-cart override valid only at the approved profile revision. The saved profile stays intact. The approved ceiling is still subject to subsequent narrowing through cart constraints. Budget action IDs are separate from checkout approval. The action supplies no consent to order or to spend above the high-value threshold.
 
-Genie checks that an authenticated, owned conversation is in its pending stage and that the explicit user reply/action refers to that preview. Bind events to the exact amount, preview and version using the confirmation FK and one action ID per step. A vague assent, bundled instructions or messages from a different conversation do not count. A separate user action is required above exactly 200,000 paise. Under the checkout lock, compare snapshot fields and both revisions, recheck totals and policy, verify the channel and approval records, consume the ID, snapshot the order and append the first status event in one transaction. Unique checkout keys block duplicates. If a response is lost, reconcile with order history before attempting a new checkout.
+**Preview.** The backend calls the same basket evaluator used by cart mutations and requires quantity targets to be fulfilled. It preserves the item IDs, names, quantities, unit prices, diet and allergy labels, payable, delivery and ETA in a JSONB snapshot. The confirmation also binds the cart version and profile revision. Python's `secrets.token_urlsafe(32)` creates a 256-bit random ID; only its SHA-256 digest is stored. The UUID reference is suitable for approval actions, while the raw ID is for the placement JSON body. The ID expires after `CONFIRMATION_TTL_SECONDS` (default 300). New previews mark earlier ones invalid, and changed cart or profile versions make past previews and approvals unusable. [Python secrets](https://docs.python.org/3/library/secrets.html) · [OWASP transaction authorization](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html)
 
-For external bearer clients, a valid `place_order` request attests the ordinary user approval. An above-threshold order additionally requires `acknowledge_high_value_order` for the exact preview before placement. The client is responsible for displaying the preview and getting each human approval, including two separate interactions above ₹2,000. The server can validate the protocol actions and one-time authorization, while the external caller controls evidence of its own human interactions. The browser's web JWT cannot use the external path, and Genie channel confirmations require Genie approval records regardless of client-supplied arguments.
+**Approval and placement.** First-party approval records link a verified owner, unique action ID and stage to the specific preview and amount. Web placement requires `approve`. A payable strictly above 200,000 paise also requires `high_value` with a different action ID. Exactly 200,000 paise uses the ordinary path. There are no transactions spanning the user's interactions. Placement locks the profile, active cart and confirmation in that order. It locks current restaurant and dish rows for shared reads, revalidates the full basket, compares snapshot details including unit prices and ETA, and checks expiry and availability at the recorded placement time. The transaction consumes the confirmation, inserts the order, historical line snapshots and initial status event, and marks the cart `ORDERED`. Unique constraints on cart and confirmation prevent duplicate checkout even if a caller retries. A lost response can be reconciled through order history.
+
+**Future clients.** A separate external service entry point permits a verified external client to attest ordinary approval by calling `place_order(confirmation_id)`; above the threshold it must first invoke the separate high-value attestation for that preview. The client must display the actual preview and obtain each human approval. The future MCP adapter owns external token validation. The first-party REST route always uses the web channel, and an external preview cannot be used there. Genie will require controller-recorded human actions and keep the raw confirmation ID in restricted transient state. The agent, conversation ownership check and transport interoperability are future integration work.
 
 ```mermaid
 stateDiagram-v2
@@ -297,7 +296,7 @@ stateDiagram-v2
     CANCELLED --> [*]
 ```
 
-Store scheduled UTC transition times with the order. The standard simulation schedule starts with provisional acceptance at +15 seconds, preparation at +30 seconds, dispatch at maximum prep duration and delivery after the estimated travel time. A separately configured accelerated mode schedules each state at a small positive number of seconds per transition, with enough time in PLACED/ACCEPTED to demonstrate cancellation. Display the active simulation mode and the distinct estimated delivery ETA on both API and web surfaces. The normal distance-and-preparation calculation is identical in both modes. Persist the selected schedule at placement so configuration changes and restarts cannot shift existing orders. Process overdue transitions in sequence at startup and on a short periodic tick using row locks. For track and cancel, catch up the specific order under the same row lock before enforcing cancellation in PLACED or ACCEPTED. Persist events for replay and reconnection.
+The standard mode defaults to acceptance after 15 seconds and preparation after 30. Dispatch uses the maximum prep duration, with a one-second floor after preparation, and delivery follows the modeled travel duration. Accelerated mode schedules each state at a separate configured interval. Both modes preserve the quoted delivery ETA. Placement writes all UTC due times, so configuration changes and restarts do not shift existing orders. The worker processes overdue orders with `FOR UPDATE SKIP LOCKED` and records each event at its stored effective time. History, tracking and cancellation reconcile overdue transitions while holding the order lock. Cancellation is permitted in `PLACED` and `ACCEPTED`, and records a terminal event. At or after the preparation deadline, the service commits any due transitions before returning a cancellation conflict. [PostgreSQL row locking](https://www.postgresql.org/docs/17/sql-select.html#SQL-FOR-UPDATE-SHARE)
 
 ## Genie workflow and frontend
 

@@ -36,7 +36,8 @@ router = APIRouter(
 
 def is_commerce_path(path: str) -> bool:
     return any(
-        path == base or path.startswith(base + "/") for base in ("/api/cart", "/api/restaurants")
+        path == base or path.startswith(base + "/")
+        for base in ("/api/cart", "/api/restaurants", "/api/orders")
     )
 
 

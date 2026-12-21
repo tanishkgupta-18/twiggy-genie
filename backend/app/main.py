@@ -1,5 +1,6 @@
 """FastAPI entry point and foundation health endpoints."""
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal, cast
@@ -19,6 +20,8 @@ from app.commerce_api import router as commerce_router
 from app.commerce_policy import CommerceError
 from app.config import Settings
 from app.database import check_database, create_database_engine
+from app.order_api import router as orders_router
+from app.order_lifecycle import run_simulator
 
 
 class Liveness(BaseModel):
@@ -37,15 +40,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_database_engine(configuration)
         app.state.settings = configuration
         app.state.database_engine = engine
+        stop = asyncio.Event()
+        simulator = (
+            asyncio.create_task(run_simulator(engine, stop, configuration.order_tick_seconds))
+            if isinstance(engine, Engine) and configuration.order_simulator_enabled
+            else None
+        )
         try:
             yield
         finally:
+            if simulator is not None:
+                stop.set()
+                await simulator
             if engine is not None:
                 engine.dispose()
 
     app = FastAPI(title="Twiggy Genie API", version="0.1.0", lifespan=lifespan)
     app.include_router(router)
     app.include_router(commerce_router)
+    app.include_router(orders_router)
     app.exception_handler(CommerceError)(handle_commerce_error)
 
     @app.exception_handler(StarletteHTTPException)
@@ -65,6 +78,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
         if is_commerce_path(request.url.path):
+            if (
+                request.method == "POST"
+                and request.url.path == "/api/orders"
+                and any(
+                    item["type"] == "missing"
+                    and item["loc"] in (("body",), ("body", "confirmation_id"))
+                    for item in exc.errors()
+                )
+            ):
+                return error_response(422, "CONFIRMATION_REQUIRED", "A confirmation ID is required")
             return error_response(422, "INVALID_REQUEST", "Invalid commerce input")
         return JSONResponse(status_code=422, content={"detail": "Invalid request"})
 

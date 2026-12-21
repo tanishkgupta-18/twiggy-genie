@@ -34,13 +34,27 @@ from app.commerce_schemas import (
 from app.models import Cart, CartItem, CartQuantityTarget, Dish, Profile, Restaurant
 
 
+def approved_cart_budget(profile: Profile, cart: Cart) -> int | None:
+    if cart.budget_override_profile_revision == profile.revision:
+        return cart.budget_override_paise
+    return None
+
+
+def effective_cart_budget(profile: Profile, cart: Cart) -> int | None:
+    approved = approved_cart_budget(profile, cart)
+    return lower_limit(
+        cart.max_total_paise,
+        approved if approved is not None else profile.budget_paise,
+    )
+
+
 class CartService:
     def __init__(self, db: Session, owner: UUID, delivery: DeliveryPolicy) -> None:
         self.db = db
         self.owner = owner
         self.delivery = delivery
 
-    def _active_cart(self, *, lock: bool = False) -> Cart | None:
+    def active_cart(self, *, lock: bool = False) -> Cart | None:
         stmt = select(Cart).where(Cart.user_id == self.owner, Cart.status == "ACTIVE")
         if lock:
             stmt = stmt.with_for_update().execution_options(populate_existing=True)
@@ -57,7 +71,7 @@ class CartService:
             # Lock even when the user has no cart. Initial adds and profile
             # changes must serialize with edits to an already active cart.
             profile = load_profile(self.db, self.owner, lock="write")
-            cart = self._active_cart(lock=True)
+            cart = self.active_cart(lock=True)
             last_version = (
                 cart.version
                 if cart is not None
@@ -145,7 +159,7 @@ class CartService:
         if changed and not created:
             cart.version += 1
         self.db.flush()
-        summary = self._summary(profile, cart)
+        summary = self.summary(profile, cart)
         if validate_contents:
             for issue in summary.warnings:
                 if issue.code != "QUANTITY_TARGET_PENDING":
@@ -155,8 +169,8 @@ class CartService:
     def view(self) -> ActiveCart:
         # The shared owner lock keeps multi-query summaries consistent with writes.
         profile = load_profile(self.db, self.owner, lock="read")
-        cart = self._active_cart()
-        return ActiveCart(cart=self._summary(profile, cart) if cart is not None else None)
+        cart = self.active_cart()
+        return ActiveCart(cart=self.summary(profile, cart) if cart is not None else None)
 
     def add(self, command: AddItem) -> CartSummary:
         with self._edit(command.expected_version, create=True) as (profile, cart, created):
@@ -203,7 +217,7 @@ class CartService:
 
     def set_constraints(self, command: ConstraintPatch) -> CartSummary:
         with self._edit(command.expected_version, create=True) as (profile, cart, created):
-            cap = lower_limit(cart.max_total_paise, profile.budget_paise)
+            cap = effective_cart_budget(profile, cart)
             if (
                 command.max_total_paise is not None
                 and cap is not None
@@ -249,13 +263,25 @@ class CartService:
                     updated = True
             return self._finish(profile, cart, changed=updated, created=created)
 
-    def _summary(self, profile: Profile, cart: Cart) -> CartSummary:
-        rows = self.db.execute(
+    def summary(self, profile: Profile, cart: Cart, *, lock_catalog: bool = False) -> CartSummary:
+        restaurant = None
+        if cart.restaurant_id is not None:
+            query = select(Restaurant).where(Restaurant.id == cart.restaurant_id)
+            if lock_catalog:
+                query = query.with_for_update(read=True).execution_options(populate_existing=True)
+            restaurant = self.db.scalar(query)
+        line_query = (
             select(CartItem, Dish)
             .join(Dish, Dish.id == CartItem.dish_id)
             .where(CartItem.cart_id == cart.id)
             .order_by(CartItem.dish_id)
-        ).all()
+        )
+        if lock_catalog:
+            line_query = line_query.with_for_update(
+                read=True,
+                of=Dish,
+            ).execution_options(populate_existing=True)
+        rows = self.db.execute(line_query).all()
         targets = [
             QuantityTarget(dish_id=row.dish_id, quantity=row.quantity)
             for row in self.db.scalars(
@@ -264,10 +290,11 @@ class CartService:
                 .order_by(CartQuantityTarget.dish_id)
             )
         ]
-        cap = lower_limit(profile.budget_paise, cart.max_total_paise)
+        cap = effective_cart_budget(profile, cart)
         constraints = CartConstraints(
             max_total_paise=cart.max_total_paise,
             effective_max_total_paise=cap,
+            approved_budget_paise=approved_cart_budget(profile, cart),
             diet=cart.diet,
             exclude_allergens=cart.allergens,
             max_eta_minutes=cart.max_eta_minutes,
@@ -275,7 +302,6 @@ class CartService:
             max_spice=cart.max_spice,
             quantity_targets=targets,
         )
-        restaurant = self.db.get(Restaurant, cart.restaurant_id) if cart.restaurant_id else None
         warnings: list[CommerceIssue] = []
         travel = None
         if restaurant is not None and rows:
