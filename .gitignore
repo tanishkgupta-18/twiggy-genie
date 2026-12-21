@@ -1,0 +1,50 @@
+# Supplied catalog and intents. Review redistribution permission before tracking.
+/data/
+
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+
+# Next.js and browser tests
+node_modules/
+.next/
+out/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+playwright-report/
+playwright/.auth/
+test-results/
+
+# Local runs and database exports
+/evals/artifacts/
+*.log
+*.sqlite*
+*.dump
+*.sql.gz
+
+# Editor and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

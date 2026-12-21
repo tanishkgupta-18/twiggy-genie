@@ -1,0 +1,270 @@
+# Twiggy Genie architecture
+
+**Approved for phased implementation.** The exact evaluator contract comes from [REQUIREMENTS.md](REQUIREMENTS.md). Catalog facts and discrepancies are in [PLAN.md](PLAN.md). Implementation status and authorized scope are tracked there.
+
+## System and technology
+
+```mermaid
+flowchart LR
+    Web[Next.js web app] -->|HTTPS and chat SSE| API[FastAPI REST and chat]
+    API --> Genie[LangGraph workflow]
+    Genie -->|Structured generation| Gemini[Gemini adapter]
+    Genie -->|Python SDK client, user-scoped bearer| MCP[Streamable HTTP /mcp]
+    Client[External MCP client] -->|User bearer| MCP
+    API --> Commerce[Commerce services]
+    MCP --> Commerce
+    Commerce --> DB[(PostgreSQL)]
+    Genie -->|Conversation and approval records| DB
+    Tick[Order simulator] --> Commerce
+```
+
+Run FastAPI REST, the MCP mount, authenticated chat and the lifecycle simulator in one deployable Python service. Give each boundary its own typed schemas and map them to shared discovery, cart, checkout and order services. Genie uses the SDK client over actual Streamable HTTP, including when both endpoints share a host. Browser cart and approval actions in the Genie surface use the same MCP dispatch path. REST exposes independently usable commerce endpoints backed by the same rules. The model gets a narrow set of typed operations and no network credentials or database access.
+
+| Layer | Selection and trade-off |
+|---|---|
+| Python backend | FastAPI and Pydantic for REST and validated models, SQLAlchemy 2 with psycopg and Alembic for explicit transactions and upgrades. Use PostgreSQL in local integration tests for the same locking and constraints as hosted Neon. |
+| MCP | Official Python SDK with Streamable HTTP and typed structured results. Start with stateless HTTP and JSON replies to avoid session affinity. Verify exact mount path, lifespan, authentication, protocol version negotiation and a pinned SDK/Inspector pair before locking interfaces. [Python SDK ASGI guide](https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/run/asgi.md) · [MCP transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) |
+| Agent | LangGraph for explicit ask, act and approval transitions. Use a small provider interface for typed proposals and usage, backed by Gemini and a scripted test adapter. Persist workflow state in the application schema and start with bounded operations and timeouts. A general autonomous tool loop would make placement and retry behavior harder to audit. [LangGraph overview](https://docs.langchain.com/oss/python/langgraph/overview) · [Gemini structured outputs](https://ai.google.dev/gemini-api/docs/structured-output) |
+| Web | Next.js App Router, React, TypeScript, Tailwind CSS, shadcn/ui and Lucide. Use authenticated fetch for SSE and render cards from validated event payloads. Vercel hosts the web app. |
+| Infrastructure | Render for the backend and Neon for the database. PostgreSQL handles durable simulator schedules and write concurrency. The v1 catalog fits indexed SQL and bounded text matching. Queues, Redis, vector search and separate services add operational overhead without a requirement. |
+
+Proposed repository layout uses `backend/app/{api,core,models,schemas,services,mcp,agent}`, `backend/{migrations,scripts,tests}`, `frontend/{app,components,lib}`, `data/`, `evals/` and `.github/workflows/`. Put guardrails with the services that enforce them. Add a focused docs page only when it can replace repeated detail. Keep HTTP, MCP and provider adapters independently testable.
+
+## Catalog and business rules
+
+- Seed JSON as canonical and assert CSV parity during data validation. Preserve restaurant and dish IDs. Upsert by stable ID in one transaction and keep orders immutable. Reject duplicate IDs, orphan rows and unknown closed/open representations. Quarantine unsafe dish metadata before making it orderable. Import validates source rating bounds, positive prices and prep, spice 0–5, restaurant band 1–4, and actual overnight time format. Coordinate seeding with app startup and avoid concurrent catalog writes in v1.
+- City is an exact canonical city after case-insensitive normalization. Search and cart use the profile city. City changes invalidate proposals and require removing incompatible items. Address is free text plus optional paired coordinates; estimate with user coordinates when provided, otherwise the centroid of seeded restaurants in that city and return an approximation indicator. Reject invalid coordinates and unrecognized cities. No required geocoder.
+- ETA in minutes is max dish prep (parallel prep) plus ceiling of distance-based minutes at a provisional 20 km/h. Use Haversine distance and a minimum one-minute travel time. Search ETA uses a single eligible dish. Cart ETA uses all current lines and is recomputed after edits. No road traffic, fees, tax, inventory or payment data are supplied. Payable amount is the sum of quantities times catalog prices; show INR and use integer paise internally. Treat user limits with inclusive semantics unless the user explicitly requests a strict bound, which is represented as the greatest acceptable paise or minute below the boundary. The example “under 300” is evaluated against `max_total: 300` with the stricter parsed cap.
+- The default availability policy uses actual Asia/Kolkata time and checks the `open_hours` interval with inclusive start and exclusive end. An overnight interval extends into the next day. A seeded `is_open: false` always blocks ordering in both modes. `CATALOG_SERVICE_CLOCK=simulation` requires an explicitly configured `CATALOG_SIMULATED_LOCAL_TIME` and still checks the interval and seeded flag. Inject the clock in tests. Recheck availability at mutation, preview and placement. Expose the active policy in readiness/configuration metadata and on catalog and checkout surfaces. For judge runs confirm the intended policy before publishing and disclose any explicit simulation and its time in the evaluation notes. Token/preview expiry uses a separate UTC clock.
+- Diet compatibility is `veg → veg`, `jain → veg AND jain_friendly`, `eggetarian → veg or egg`, `nonveg → veg, egg or nonveg`. Intersect saved and turn-scoped restrictions; do not downgrade Jain or vegetarian choices through conversational requests. Account preference edits are deliberate and invalidate the preview. Exclusion terms from the request can only strengthen saved allergy restrictions. A predefined canonical alias map includes peanut/peanuts, tree nut/tree nuts and dairy/milk; maintain overlapping categories separately and ask about ambiguous terms such as “nuts” or use an explicitly selected safe union. Unknown exclusions or incomplete catalog metadata cannot be silently cleared. A valid empty source allergen list means no listed allergens, with no cross-contact guarantee. Quarantine rows with missing, unknown or internally contradictory labels and flag explicit ingredient conflicts in names conservatively. Do not infer allergen safety from cuisine or prose.
+- Profile default budget guides discovery and is the initial spend ceiling. To add beyond it, explicitly accept a higher per-cart ceiling without changing the profile. A lower cap expressed in chat or supplied through MCP becomes a persisted hard ceiling before the agent mutates the cart. Narrowing takes effect immediately and can leave the current cart with a warning. Raising the cap needs an explicit, separately recorded budget-change action; Genie does this outside the model. Rejected adds and replacements are atomic. A removal or quantity decrease that reduces violations remains possible, with warnings and checkout blocked until the remainder passes. The ₹2,000 rule applies independently of any budget approvals.
+- Apply item-level diet, allergen, spice, price and ETA predicates to the **same** eligible dish when listing restaurants. Search using the requested quantity to calculate candidate basket cost. Rank with stable tie-breakers and retain IDs in context. Cuisine is a restaurant attribute and dish name matching is independent. Distinguish an unavailable exact match from a proposed substitute. Resolve equally plausible references before mutation. One active cart per user and one restaurant per cart. Switching restaurants requires an explicit cart clear or replacement action that displays the impact.
+- Search and menu filters are read-only and expire with the call. Genie resolves hard order-wide restrictions (diet, allergens, maximum payable, ETA and applicable spice bounds) and persists them through MCP before mutating. Relative requests such as “less spicy than that paneer” constrain the selected replacement. Explicit checkout quantity requirements can be represented as per-dish quantity targets once their IDs are resolved, including a clearly scoped change such as “make it two.” Mutations respect target bounds and may stage an incomplete order. Preview and place require fulfilled quantity targets and recheck the full cart with the current profile. Update conflicting quantity targets only on an explicit user edit. Active cart-wide restrictions and targets are included in the preview and versioned. External clients use the discoverable `set_cart_constraints` tool before mutation when the user supplies hard order constraints. The backend always enforces saved profile restrictions, catalog rules and declared cart constraints. It has no visibility into text that an external client withholds or passes solely as search filters.
+
+## Data and concurrency
+
+```mermaid
+erDiagram
+    USER ||--|| PROFILE : has
+    USER ||--o{ WEB_SESSION : authenticates
+    USER ||--o{ CART : owns
+    RESTAURANT ||--o{ DISH : lists
+    RESTAURANT o|--o{ CART : serves
+    CART ||--o{ CART_ITEM : contains
+    DISH ||--o{ CART_ITEM : references
+    CART ||--o{ CONFIRMATION : previews
+    USER ||--o{ CUSTOMER_ORDER : owns
+    RESTAURANT ||--o{ CUSTOMER_ORDER : serves
+    CART ||--o| CUSTOMER_ORDER : converts
+    CONFIRMATION ||--o| CUSTOMER_ORDER : authorizes
+    CUSTOMER_ORDER ||--|{ ORDER_ITEM : snapshots
+    CUSTOMER_ORDER ||--|{ ORDER_EVENT : records
+    USER ||--o{ CONVERSATION : owns
+    CONVERSATION ||--o{ MESSAGE : contains
+    CONFIRMATION ||--o{ APPROVAL_EVENT : receives
+    CONVERSATION o|--o{ APPROVAL_EVENT : records
+```
+
+| Table | Columns, integrity and indexes |
+|---|---|
+| Users, profiles, web sessions | UUID user PK, normalized unique login email, password hash, kind and timestamps. Profile PK/FK user ID, address, paired lat/lng, city, diet enum, normalized allergen array, optional default budget in paise, profile revision. Web session UUID, FK user, hashed rotating refresh credential, expiry and revoked time. Eval users get profile rows and no login credential. |
+| Restaurants, dishes | Source IDs as PKs, typed columns for source fields, FK dish to restaurant, parsed local open/close times, orderable metadata status. Index restaurants by city/cuisine and dishes by restaurant and diet. Use checks for coordinate ranges, valid enums, ratings, spice, monetary and prep ranges. Names are display text. Allergen arrays have a validated seven-label domain and no duplicates. |
+| Carts, cart items | UUID cart and owner FK, optional restaurant FK, `ACTIVE/ORDERED/ABANDONED`, nonnegative version, order timestamps and typed cart constraints including default override record. Partial unique owner index for active carts. Cart items have composite PK `(cart_id,dish_id)`, positive bounded quantity and same-restaurant integrity via service checks and composite FKs where applicable. |
+| Confirmations, approval events | UUID internal confirmation PK, unique digest of a random opaque ID, cart and owner FK, revision, profile revision, immutable sorted preview snapshot and payable, approval channel, expiry, invalidation/consumption timestamps. Approval events store owner, confirmation, optional conversation, kind and unique action ID. Enforce one event per required stage and scoped ownership. Index pending confirmations by cart and expiry. |
+| Orders, order items, events | UUID order, owner/cart/restaurant FKs, unique cart and confirmation FKs, price and item-name snapshots, delivery snapshot, status, next transition time, ETA and timestamps. Item rows snapshot source ID, quantity, unit price, diet/allergens and name. Order events have one sequence per order and effective time; index history by owner/time and due work by status/time. Cancellation is terminal with a recorded reason. |
+| Conversations, messages | UUID conversation plus owner, revision, typed workflow state and bounded turn reservation with expiry. Messages have role, turn ID, sequence, bounded text/structured display payload and status. Use unique turn/action IDs with per-owner lookup, and an owner/recent index. Keep current cart and approvals authoritative in their own tables. Historical preference analysis uses past orders initially. |
+
+Use UTC timestamps and preserve the open-hours timezone separately. Scope all reads and updates by owner and use same-owner composite references for irreversible records. Use explicit transactions and a consistent lock order: profile, cart, confirmation, order for related checkout writes. Profile edits and order/cart mutations serialize on the same owner. Workers lock order rows only. Use a database lease or idempotent mutation key for application retries where appropriate; placement relies on the unique cart and confirmation FKs. Replacement is one transaction. No transaction is held across an LLM call or a UI interaction.
+
+## Authentication and security
+
+```mermaid
+sequenceDiagram
+    participant W as Browser
+    participant N as Next.js auth route
+    participant A as FastAPI auth
+    participant D as PostgreSQL
+    W->>N: Register or log in
+    N->>A: Submit credentials
+    A->>D: Create user and session or load hash
+    A-->>N: Short-lived access JWT and refresh credential
+    N-->>W: HttpOnly refresh cookie and access JWT
+    W->>A: Bearer-authenticated profile or chat
+    A->>D: Verify subject and web session state
+    W->>N: Refresh or log out
+    N->>A: Rotate or revoke session
+    A-->>N: New access JWT or revocation
+```
+
+Use Argon2id and generic login failure messages. Signed JWTs have validated issuer, audience, algorithm, subject, expiry and scoped purpose. Web and external MCP tokens have different audiences. Store the browser access token in memory and use a Next.js auth route with a secure HttpOnly, SameSite cookie for the rotating refresh credential. Validate browser Origin on cookie-bearing actions; direct REST and SSE use a short-lived bearer and exact CORS origins. The authenticated Genie service issues a short-lived MCP-scoped capability tied to the authenticated web session, with an internal channel claim. The public token endpoint issues an external MCP token and can never mint the internal Genie claim. App tokens and capability material never enter model or trace payloads. Validate web session state for internal calls and use least-privilege database roles. [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) · [JWT best practices](https://www.rfc-editor.org/rfc/rfc8725)
+
+Preserve public `POST /api/eval/token` semantics. Allocate a fresh isolated user per successful request, deny access to web/admin functions, and use configurable TTL, IP and global quotas against a shared rate-limit store (Postgres counters initially). Use a release setting so only approved environments expose it. Return 429 and Retry-After for sustained overage. Avoid a credential gate or undocumented evaluator header. Apply per-route body, quantity, pagination and execution limits, user quotas for model calls, and trusted proxy configuration. Redact secrets, addresses, tokens, raw prompts and approval handles in logs. Keep a bounded retention policy for transient evaluator accounts and rate records, protecting recent runs and order foreign keys.
+
+Tool descriptions and instructions are code-owned. Omit raw restaurant descriptions from Genie's model context, expose policy-checked structured catalog fields, and render catalog text as escaped plain text in clients. External MCP results can omit descriptions since the brief does not require them. Treat all remaining text as data, require policy-checked IDs and bounded schema fields, and have no model-callable placement or approval tool. Make prompt-injection regression checks assert database outcomes and tool allowlists. Audit order creation and approval transitions with correlation IDs and non-secret identifiers.
+
+## Commerce API and MCP interfaces
+
+```mermaid
+flowchart LR
+    Request --> Auth[Verify principal and scope]
+    Auth --> Validate[Validate input and owner context]
+    Validate --> Service[Commerce service]
+    Service --> Guardrails[Catalog and policy checks]
+    Guardrails --> Store[(Query or transaction)]
+    Store --> Response[Typed response or domain error]
+```
+
+REST JSON endpoints use `/api` and bearer auth except signup, login, session refresh, evaluator tokens and probe routes. Proposed statuses are 200 for reads/actions, 201 for resource creation, 401 for missing or invalid JWT, 404 for absent or other-user resources, 409 for stale/conflicting state, 422 for invalid inputs or policy denials, and 429 for quotas. Return `{error:{code,message,details,request_id}}` with sanitized details.
+
+| Verb and path | Request → response |
+|---|---|
+| POST /api/auth/signup, /api/auth/login | Email/password → issued web session. Signup may create an incomplete profile for onboarding. |
+| POST /api/auth/refresh, /api/auth/logout | First-party auth route has refresh credential → rotate and issue session, or revoke. |
+| POST /api/auth/mcp-token | Signed-in user explicitly requests an external client token in settings → short-lived external MCP bearer bound to the issuing web session. This route is outside the agent tool allowlist. |
+| GET, PATCH /api/profile | Authenticated profile; form for address, optional coordinates, city, diet, allergens and default budget. PATCH returns updated revision. |
+| POST /api/eval/token | Required body `{diet,allergens,city,budget}` using integer rupees, accepts all four diets → exactly `{token}`. |
+| GET /api/restaurants, /api/restaurants/{restaurant_id}/menu | Search filters or menu input below → paged matching restaurants and eligible menu items. |
+| GET /api/cart, POST /api/cart/items | Current cart → cart or null; add `{dish_id,quantity,expected_version?}` → updated cart. |
+| PATCH, DELETE /api/cart/items/{dish_id} | Set quantity or remove using a cart revision when available → updated cart. |
+| POST /api/cart/replace, /api/cart/clear | Replace one line by ID and quantity or consciously clear all lines → updated cart. |
+| POST /api/cart/constraints, /api/cart/budget-confirmations | Persist narrowing filters; record explicit new cart spending limit/policy acknowledgement tied to displayed cart version. |
+| POST /api/orders/preview, /api/orders | Generate preview from current cart; place with `{confirmation_id}` and matching durable web approval evidence. Same checkout service as MCP. |
+| POST /api/orders/approvals | First-party user action `{preview_ref,stage,action_id}` → record matching first/second approval against current preview. Genie uses its conversation action endpoint below. |
+| GET /api/orders, /api/orders/{order_id} | Paged order history or order details, current status and timeline. |
+| POST /api/orders/{order_id}/cancel | Optional reason → updated order or state conflict. |
+| POST, GET /api/conversations; GET /api/conversations/{id} | Create, list or fetch owned conversations and recent messages. |
+| POST /api/conversations/{id}/turns | `{turn_id,text}` → SSE stream. Reconcile from saved state after disconnect. |
+| POST /api/conversations/{id}/actions | Authenticated UI/text action `{action_id,preview_ref,stage}` or equivalent typed cart/budget input → result or stream. Raw “yes” is recognized from the user-message channel in the exact pending state. |
+| GET /health/live, /health/ready | Process liveness and bounded DB/schema/catalog readiness respectively. |
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant M as SDK HTTP mount
+    participant A as Auth verifier
+    participant S as Commerce service
+    C->>M: Initialize / tools/list / tools/call with bearer
+    M->>A: Verify bearer, audience and session where applicable
+    A-->>M: Authenticated principal or denial
+    M->>M: Validate typed arguments and route tool
+    M->>S: Execute using verified principal
+    S-->>M: Typed result or domain denial
+    M-->>C: Streamable HTTP JSON-RPC response
+```
+
+All MCP objects reject unknown fields. Dataset IDs are strings with the supplied IDs and lookups. Cart, preview references and order IDs are UUIDs except the opaque confirmation ID, which is a bounded random string. Required fields appear without `?`; `?` indicates optional. Quantity is an integer 1–99 (add defaults to 1). Cart revisions are nonnegative integers. API budget/price filter numbers use integer rupees unless explicitly named `_paise`. All result money uses `*_paise` integers and `currency: "INR"`. Validate numeric bounds, list lengths and normalized text lengths in Pydantic.
+
+| MCP tool | Typed input fields | Success data |
+|---|---|---|
+| `search_restaurants` | `query?:str, city?:City, cuisine?:str, diet?:Diet, exclude_allergens?:list[Allergen], max_price?:int, budget?:int, quantity?:int, min_rating?:number, min_spice?:int, max_spice?:int, max_eta_minutes?:int, open_only?:bool, limit?:int, cursor?:str` | `{restaurants:list[RestaurantMatch],next_cursor:str/null}`. Default open-only, limit 10, max 50. |
+| `get_menu` | `restaurant_id:str, query?:str, diet?:Diet, exclude_allergens?:list[Allergen], max_price?:int, min_spice?:int, max_spice?:int, max_eta_minutes?:int, limit?:int, cursor?:str` | `{restaurant:RestaurantSummary,dishes:list[DishSummary],next_cursor:str/null}`. Closed menus can be browsed with availability shown. |
+| `add_to_cart` | `dish_id:str, quantity?:int, expected_version?:int` | `Cart`. First successful add creates an active cart. |
+| `view_cart` | `{}` | `{cart:Cart/null}`. |
+| `preview_order` | `{}` | `Preview` including `confirmation_id`. Re-preview creates a fresh pending preview and invalidates older ones. |
+| `place_order` | `confirmation_id:str` | `Order`. Expires and consumes atomically. |
+| `track_order` | `order_id:UUID` | `Order` with status events. |
+| `cancel_order` | `order_id:UUID, reason?:str` | `Order` with cancelled state or state conflict. |
+| `update_cart_item`, `remove_from_cart` | `dish_id:str, expected_version:int` plus required `quantity:int` for update | `Cart` after edit. |
+| `replace_cart_item` | `old_dish_id:str,new_dish_id:str,quantity:int,expected_version:int` | `Cart` after atomic swap. |
+| `clear_cart` | `expected_version:int` | `{cart:null}` after explicit reset. |
+| `set_cart_constraints` | `expected_version?:int, max_total_paise?:int, diet?:Diet, exclude_allergens?:list[Allergen], max_eta_minutes?:int, min_spice?:int, max_spice?:int, quantity_targets?:list[{dish_id:str,quantity:int}]` | `Cart`. Persist applicable hard constraints. Genie supplies the current revision when known. An empty cart may be created and initialized atomically. |
+| `confirm_cart_budget_change` | `expected_version:int, new_max_total_paise:int, acknowledged:Literal[true]` | `Cart`. External attestation for this exact revision. Genie records the corresponding verified action outside the LLM. |
+| `acknowledge_high_value_order` | `confirmation_id:str, acknowledged:Literal[true]` | `{acknowledged:bool,expires_at:datetime}`. Second external client attestation. Genie dispatch verifies its separate UI approval record. |
+
+`City` enumerates the six cities in PLAN.md. `Diet` contains `veg,jain,eggetarian,nonveg`. `Allergen` accepts bounded strings normalized to the seven source labels or fails explicitly. `RestaurantSummary` includes `id,name,city,cuisine,rating,price_band,is_open,open_hours`; `RestaurantMatch` adds eligible dish summaries, minimum price and available ETA information. `DishSummary` includes `id,restaurant_id,name,veg_type,jain_friendly,spice_level,allergens,unit_price_paise,prep_minutes,rating,eta_minutes,eta_is_estimated`. `Cart` includes `id,version,restaurant_id,items[{dish,quantity,line_total_paise}],total_paise,currency,eta_minutes,eta_is_estimated,constraints,warnings`. `Preview` includes `cart,confirmation_id,expires_at,requires_extra_confirmation`. `Order` includes `id,restaurant_id,items[{dish_id,name,unit_price_paise,quantity,line_total_paise}],total_paise,currency,status,eta_minutes,placed_at,estimated_delivery_at,events[{status,effective_at}]`. Browser rendering uses a sanitized preview reference and never receives the raw confirmation ID from chat.
+
+Use a typed result union with `{ok:true,data:T}` or `{ok:false,error:{code,message,details,request_id}}` in structured content, with protocol-compatible text mirror when needed. Treat protocol/auth failures as transport-level failures and rejected executions as tool errors with structured details where the pinned SDK/client supports them. Stable domain codes include `NOT_FOUND`, `CLOSED`, `DIET`, `ALLERGEN`, `UNKNOWN_ALLERGEN`, `BUDGET_LIMIT`, `BUDGET_REVIEW_REQUIRED`, `STALE_CART`, `CART_RESTAURANT_MISMATCH`, `EMPTY_CART`, `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED`, `CONFIRMATION_STALE`, `CONFIRMATION_CONSUMED`, `APPROVAL_REQUIRED`, `HIGH_VALUE_APPROVAL_REQUIRED` and `CANNOT_CANCEL`. Phase 5 verifies discovery, schemas and tool calls with the official SDK and MCP Inspector. An ordinary order within the default budget and ≤₹2,000 works with only the eight required tools, along with saved-profile validation. Advanced tools are discoverable alongside them. The assignment fixes the exact tool names, `/mcp` and evaluator mint contract. Compare any organizer examples before freezing the other fields.
+
+## Checkout and lifecycle
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant G as Genie controller
+    participant M as MCP
+    participant D as Commerce and PostgreSQL
+    G->>M: preview_order
+    M->>D: Revalidate and persist expiring preview
+    D-->>G: Snapshot, confirmation ID, second-stage flag
+    G-->>U: Show items, payable, ETA and approval action
+    U->>G: Approve this preview
+    G->>D: Record bound first approval
+    opt Payable above ₹2,000
+        G-->>U: Request separate high-value acknowledgement
+        U->>G: Approve the high-value total
+        G->>D: Record distinct second approval
+    end
+    G->>M: place_order using the approved preview
+    M->>D: Lock, revalidate, consume and insert order
+    D-->>M: Committed order ID and status
+    M-->>G: Structured order result
+    G-->>U: Show order ID and status
+```
+
+Preview locks and validates the persisted cart, stores a snapshot of item IDs, quantities, prices, profile/cart revisions, constraints and payable, and returns a cryptographically random five-minute one-time ID. Only its digest stays in the confirmation table. Genie encrypts its transient copy in restricted server-side state using an established authenticated-encryption library and deletes the copy at completion or expiry. Transcript content stores the preview reference only. State is `PENDING → APPROVED → HIGH_VALUE_APPROVED (if needed) → CONSUMED`, with `EXPIRED` and `INVALIDATED` exits before consumption. New previews, edits and profile changes make existing previews stale. A price or availability change makes placement fail and requires a fresh preview and new approval.
+
+Genie checks that an authenticated, owned conversation is in its pending stage and that the explicit user reply/action refers to that preview. Bind events to the exact amount, preview and version using the confirmation FK and one action ID per step. A vague assent, bundled instructions or messages from a different conversation do not count. A separate user action is required above exactly 200,000 paise. Under the checkout lock, compare snapshot fields and both revisions, recheck totals and policy, verify the channel and approval records, consume the ID, snapshot the order and append the first status event in one transaction. Unique checkout keys block duplicates. If a response is lost, reconcile with order history before attempting a new checkout.
+
+For external bearer clients, a valid `place_order` request attests the ordinary user approval. An above-threshold order additionally requires `acknowledge_high_value_order` for the exact preview before placement. The client is responsible for displaying the preview and getting each human approval, including two separate interactions above ₹2,000. The server can validate the protocol actions and one-time authorization, while the external caller controls evidence of its own human interactions. The browser's web JWT cannot use the external path, and Genie channel confirmations require Genie approval records regardless of client-supplied arguments.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PLACED
+    PLACED --> ACCEPTED
+    ACCEPTED --> PREPARING
+    PREPARING --> OUT_FOR_DELIVERY
+    OUT_FOR_DELIVERY --> DELIVERED
+    PLACED --> CANCELLED
+    ACCEPTED --> CANCELLED
+    DELIVERED --> [*]
+    CANCELLED --> [*]
+```
+
+Store scheduled UTC transition times with the order. The standard simulation schedule starts with provisional acceptance at +15 seconds, preparation at +30 seconds, dispatch at maximum prep duration and delivery after the estimated travel time. A separately configured accelerated mode schedules each state at a small positive number of seconds per transition, with enough time in PLACED/ACCEPTED to demonstrate cancellation. Display the active simulation mode and the distinct estimated delivery ETA on both API and web surfaces. The normal distance-and-preparation calculation is identical in both modes. Persist the selected schedule at placement so configuration changes and restarts cannot shift existing orders. Process overdue transitions in sequence at startup and on a short periodic tick using row locks. For track and cancel, catch up the specific order under the same row lock before enforcing cancellation in PLACED or ACCEPTED. Persist events for replay and reconnection.
+
+## Genie workflow and frontend
+
+```mermaid
+flowchart TD
+    Turn[Owned user turn or action] --> Parse[Load state and parse typed proposal]
+    Parse --> Decide{Deterministic routing}
+    Decide -->|Essential ambiguity| Ask[Ask one specific question]
+    Decide -->|Discover or edit| Call[Validate and call allowlisted MCP tools]
+    Call -->|No safe match or known failure| Explain[Explain or offer labeled substitute]
+    Call -->|Checkout intent| Preview[Render MCP preview and wait]
+    Call -->|Other success| Render[Render facts and tool statuses]
+    Preview --> Action{Matching explicit user approval}
+    Action -->|Changed or declined| Refresh[Invalidate or return to cart]
+    Action -->|High value after first step| Second[Show second prompt and wait]
+    Action -->|All required stages recorded| Place[Controller calls place_order]
+    Second --> Action
+    Place --> Render
+```
+
+The persisted state tracks typed intent, saved versus turn constraints, allowed restaurant/dish references, active cart ID/version, outstanding question, expected next action, pending preview and turn revision. Model parsing extracts quantity, cuisine, diet, allergens, spice, budget, ETA and entity references. Send the provider bounded task context and product facts. Keep user identifiers, addresses, credentials and raw approval handles out of the model payload. Interpret “make it two” against the last unambiguous cart target, ask one question when none is available, and use atomic replace for “swap the paneer.” Resolve source names through MCP. Use bounded retrieval and tool calls; show a recoverable error for LLM/tool timeout and reconcile cart/order state before retrying a mutation. Genie supplies the revision on edits and additions to prevent automatic replay against a changed cart. Reserve one turn per conversation with a bounded lease and deduplicate request IDs. The workflow materializes canonical tool outcomes for cards and transaction messages; free-form text cannot assert that an order succeeded.
+
+Authenticated server events are `turn_started`, `tool_started`, `tool_finished`, `message_delta`, `recommendations`, `cart_updated`, `preview_ready`, `order_updated`, `turn_error` and `turn_finished`. Keep ordered sequence IDs, send heartbeats, use committed snapshots on reconnect, and reconcile stale versions across tabs. The trace shows readable action names, timings and safe outcome summaries. It excludes private model reasoning and request/response secrets. G3 can stream persisted order events through an authenticated per-order route, with the REST snapshot as fallback.
+
+Plan a warm neutral palette with tomato accents, legible type and focus rings. Desktop uses navigation and conversation history, a central chat, and a persistent cart summary. Mobile uses an off-canvas history and cart sheet with a persistent cart/total affordance. Plan landing, signup, login, onboarding, profile/preferences, chat, order history, order tracking and settings. Chat includes suggested prompts, catalog cards with diet, allergy labels, spice, price and ETA, readable tool activity, quantity and remove controls, preview and explicit confirmation. Show loading skeletons, empty states, expired preview recovery, and accessible errors. Test screen-reader names, focus order and restore, reduced motion, contrast, keyboard operation, and desktop/mobile breakpoints in the rendered app.
+
+## Deployment and limitations
+
+```mermaid
+flowchart LR
+    GitHub[Public GitHub repo] --> CI[GitHub Actions]
+    CI -->|Verified web build| V[Vercel frontend]
+    CI -->|Approved backend release| R[Render ASGI service]
+    Users[Web users] --> V
+    V -->|Auth routes| R
+    Users -->|Authenticated HTTPS and SSE| R
+    Inspector[Evaluator and MCP Inspector] -->|TLS /mcp| R
+    R -->|Runtime TLS connection| N[(Neon PostgreSQL)]
+    Release[Approved migrations and seed] -->|Direct connection| N
+    R --> G[Gemini API]
+```
+
+Create a public GitHub repository after the brief unlocks. Use CI on Linux with a disposable PostgreSQL service, lockfile installs, unit and contract tests, frontend build and Playwright once the app exists. Keep live LLM smoke tests opt-in or in protected jobs. Deploy the frontend on Vercel and keep long-lived chat traffic on the Render service. Use Neon near the backend, TLS connections, an app role with bounded pool, and a direct migration role. Back up first when migrating durable data; run a single approved migration/seed job, check readiness, and keep application changes compatible across release rollback. Use an always-on backend tier for the judging window if approved. Verify cold-start and timeouts if a free tier is used. Test public `/mcp`, exact auth headers, SSE delivery through ingress and order progress after a restart. [GitHub Actions PostgreSQL guide](https://docs.github.com/en/actions/tutorials/use-containerized-services/create-postgresql-service-containers) · [Vercel Next.js guide](https://vercel.com/docs/frameworks/full-stack/nextjs) · [Render deploys](https://render.com/docs/deploys) · [Render free tier](https://render.com/docs/free) · [Neon pooling](https://neon.com/docs/connect/connection-pooling)
+
+Use the authorized dataset artifact or a verified private source in deployment until redistribution rights are established. Record source checksums and version. Keep deploy URLs and client connection steps in README after verification. Simulation, inferred location, limited ingredient metadata and client-side external consent are documented limits. MCP clients need configured bearer-header support. OAuth discovery and broad client compatibility would be separately evaluated if an organizer requires them.
+
+Use incremental release gates. After local Phase 1 verification, request approval for a dedicated backend foundation environment and verify its public health checks. In Phase 5, request approval to deploy and run Inspector against public /mcp. After Phase 7, request approval to deploy the primary frontend and verify the main user journey. Phase 10 covers final integration and production verification after the approved feature set is complete. No external deployment is authorized by plan approval alone.
