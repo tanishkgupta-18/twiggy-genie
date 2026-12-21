@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-Twiggy Genie is an AI food-ordering project for the India AI Open. A commerce backend serves a seeded restaurant catalog, carts and simulated orders. An authenticated remote MCP server exposes those operations to external assistants. Genie, the first-party web assistant, uses the same tools for natural-language discovery, cart revisions, checkout and order tracking.
+Twiggy Genie is an AI food-ordering project for the India AI Open. The commerce backend serves a seeded restaurant catalog, carts and simulated orders through REST and authenticated MCP. The planned Genie web assistant will use the same MCP tools for discovery, cart revisions, checkout and tracking.
 
 **Current status:** Phase 4 adds explicit budget approval, secure checkout and durable order tracking and cancellation. The web UI remains a foundation page. MCP and Genie are later phases.
 
@@ -57,10 +57,11 @@ Auth, data management and commerce use the settings below. Browser integration, 
 |---|---|
 | `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PORT`, `POSTGRES_PASSWORD` | Local Compose database credentials and loopback port. |
 | `APP_ENV`, `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `DATASET_DIR` | Environment, runtime and migration connections, and data path. The configured relative path is relative to the repository root. A CLI `--data-dir` path uses the current directory. |
-| `JWT_SECRET`, `JWT_ISSUER`, `WEB_ACCESS_TOKEN_TTL_SECONDS`, `WEB_REFRESH_TTL_SECONDS`, `EVAL_TOKEN_TTL_SECONDS` | Private signing key, issuer and separate credential lifetimes. |
+| `JWT_SECRET`, `JWT_ISSUER`, `WEB_ACCESS_TOKEN_TTL_SECONDS`, `WEB_REFRESH_TTL_SECONDS`, `EVAL_TOKEN_TTL_SECONDS`, `MCP_TOKEN_TTL_SECONDS` | Private signing key, issuer and distinct credential lifetimes. Signed-in external MCP tokens default to 900 seconds. |
 | `AUTH_LIMIT_PER_IP_PER_MINUTE`, `AUTH_LIMIT_GLOBAL_PER_MINUTE` | PostgreSQL-backed signup/login/refresh/logout quotas per operation. Defaults are 20 per IP and 120 across all clients per minute. |
 | `EVAL_TOKEN_ENABLED`, `EVAL_TOKEN_LIMIT_PER_IP_PER_MINUTE`, `EVAL_TOKEN_LIMIT_GLOBAL_PER_MINUTE` | Enable public test mint in the judging environment and bound tenant creation. |
-| `ALLOWED_WEB_ORIGINS`, `ALLOWED_MCP_HOSTS`, `ALLOWED_MCP_ORIGINS`, `MCP_INTERNAL_URL`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_API_BASE_URL` | Allowed auth request Origin values and future browser/MCP settings. Use exact origins and approved proxy settings when hosted. |
+| `ALLOWED_WEB_ORIGINS`, `ALLOWED_MCP_HOSTS`, `ALLOWED_MCP_ORIGINS`, `MCP_STATEMENT_TIMEOUT_SECONDS` | REST authorization origins, SDK Host and Origin allowlists, and the PostgreSQL statement deadline for MCP (default 15 seconds). |
+| `MCP_INTERNAL_URL`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_API_BASE_URL` | Reserved client and frontend configuration for later integration. |
 | `CONFIRMATION_TTL_SECONDS`, `GENIE_PREVIEW_ENCRYPTION_KEY` | Confirmation lifetime (default 300 seconds) and the future Genie preview encryption setting. |
 | `CATALOG_SERVICE_CLOCK`, `CATALOG_SIMULATED_LOCAL_TIME` | `live` defaults to actual Asia/Kolkata time. `simulation` requires an explicit local time. Both use the seeded open flag and opening hours, including overnight hours. |
 | `DELIVERY_SPEED_KMH`, `MIN_TRAVEL_MINUTES` | Travel uses a default speed of 20 km/h and takes at least one minute. |
@@ -227,7 +228,7 @@ simulated progression can finish before the separately returned estimated ETA.
 
 ## Evaluator token and MCP
 
-Set `EVAL_TOKEN_ENABLED=true` and start the local backend. In PowerShell, mint a fresh test user using the evaluator endpoint.
+Run the local database migrations and catalog import above. Set `EVAL_TOKEN_ENABLED=true` in the backend environment. To reproduce the examples with the organizer catalog, explicitly set `CATALOG_SERVICE_CLOCK=simulation` and `CATALOG_SIMULATED_LOCAL_TIME=20:00` before starting Uvicorn. The default uses current IST. In PowerShell, mint a fresh evaluator profile.
 
 ```powershell
 $twiggyApiBaseUrl = 'http://localhost:8000'
@@ -242,37 +243,67 @@ $twiggyEvalToken = (Invoke-RestMethod -Method Post `
   -ContentType 'application/json' -Body $twiggyEvalProfile).token
 ```
 
-The response is `{"token":"<bearer>"}`. The endpoint accepts `veg`, `jain`, `eggetarian` and `nonveg`. Each success creates a fresh evaluator profile and issues a `twiggy:mcp` audience token for future MCP use. Web APIs reject it. Remote MCP interoperability is a Phase 5 gate. Service-level tests of the future external checkout path require separate high-value attestation before placement. The external client remains responsible for displaying the preview and obtaining user consent.
+The response is `{"token":"<bearer>"}`. The endpoint accepts `veg`, `jain`, `eggetarian` and `nonveg` and normalizes aliases such as `peanuts`, `milk` and `soya`. Every successful request creates a separate identity and returns a bearer usable directly at `/mcp`. Evaluator tokens are scoped to MCP and expire after one hour by default. For a regular account, call `POST /api/auth/mcp-token` with the signed-in web bearer to obtain a separate 15-minute MCP token. Logout revokes it through its issuing session. Send exactly one `Authorization: Bearer <token>` header on each MCP request.
 
-In MCP Inspector select **Streamable HTTP** and use `http://localhost:8000/mcp`, or the corresponding public HTTPS URL. In the server settings set the `Authorization` header to `Bearer <token>` using the test token above. Connect, then list tools. For a CLI discovery smoke check, replace `<pinned-version>` with the version verified in Phase 5. [Inspector connection settings](https://github.com/modelcontextprotocol/inspector/blob/main/docs/mcp-server-configuration.md) · [Inspector CLI guide](https://github.com/modelcontextprotocol/inspector/blob/main/clients/cli/README.md)
+### Connect with MCP Inspector
+
+The backend uses the official Python MCP SDK 2.4.0 and stateless Streamable HTTP with JSON responses at exactly `http://localhost:8000/mcp`. The server authenticates initialization, discovery and tool calls. The pinned Inspector 2.5.0 was exercised with Node 24.19.0. For the GUI, run `npx.cmd --yes '@modelcontextprotocol/inspector@2.5.0'`, select **Streamable HTTP**, enter the URL, add the bearer header to the server's request headers, then connect and list tools. [Inspector connection settings](https://github.com/modelcontextprotocol/inspector/blob/main/docs/mcp-server-configuration.md) · [Inspector CLI guide](https://github.com/modelcontextprotocol/inspector/blob/main/docs/cli-smoke-testing.md)
 
 ```powershell
-npx.cmd '@modelcontextprotocol/inspector@<pinned-version>' --cli "$twiggyApiBaseUrl/mcp" `
-  --transport http --method tools/list --header "Authorization: Bearer $twiggyEvalToken"
+$twiggyInspector = @('--yes', '@modelcontextprotocol/inspector@2.5.0', '--cli',
+  '--transport', 'http', '--server-url', "$twiggyApiBaseUrl/mcp",
+  '--header', "Authorization: Bearer $twiggyEvalToken", '--format', 'json')
+npx.cmd @twiggyInspector --method initialize
+npx.cmd @twiggyInspector --method tools/list --strict
+
+function Invoke-TwiggyMcp($Name, $ToolArg) {
+  $twiggyCall = @('--method', 'tools/call', '--tool-name', $Name)
+  if ($ToolArg) { $twiggyCall += @('--tool-arg', $ToolArg) }
+  $twiggyWire = npx.cmd @twiggyInspector @twiggyCall | ConvertFrom-Json
+  $twiggyWire.result.structuredContent
+}
+
+Invoke-TwiggyMcp 'search_restaurants' 'restaurant_name=Chaat Hub 1'
+Invoke-TwiggyMcp 'get_menu' 'restaurant_id=R001'
+Invoke-TwiggyMcp 'add_to_cart' 'dish_id=D0001'
+Invoke-TwiggyMcp 'view_cart'
+$twiggyPreview = Invoke-TwiggyMcp 'preview_order'
+$twiggyPreview.data.cart
+# Continue after the user approves the displayed cart and total.
+$twiggyConfirmationArg = "confirmation_id=$($twiggyPreview.data.confirmation_id)"
+$twiggyPlaced = Invoke-TwiggyMcp 'place_order' $twiggyConfirmationArg
+$twiggyOrderArg = "order_id=$($twiggyPlaced.data.id)"
+Invoke-TwiggyMcp 'track_order' $twiggyOrderArg
+Invoke-TwiggyMcp 'place_order' $twiggyConfirmationArg  # Expected CONFIRMATION_CONSUMED
+# Run promptly while the order is PLACED or ACCEPTED.
+Invoke-TwiggyMcp 'cancel_order' $twiggyOrderArg
 ```
 
-Example tool calls use the following arguments. Read the restaurant and dish IDs from live tool results. With the sample profile above, D0001 belongs to Bengaluru's R001, costs ₹343 and is labeled veg with an empty allergen array. Availability and current cart rules still apply.
+Keep the token and confirmation ID private. Use IDs from live search and menu results. With the sample profile and catalog, R001 is Bengaluru's Chaat Hub 1, and its D0001 Mysore Masala Dosa costs ₹343 with a veg label and no tagged allergens.
 
-| Tool | Example arguments |
-|---|---|
-| `search_restaurants` | `{"city":"Bengaluru","max_price":500,"open_only":true}` |
-| `get_menu` | `{"restaurant_id":"R001"}` |
-| `add_to_cart` | `{"dish_id":"D0001","quantity":1}` |
-| `view_cart` | `{}` |
-| `preview_order` | `{}` |
-| `place_order` | `{"confirmation_id":"<id from preview>"}` |
-| `track_order` | `{"order_id":"<id from placement>"}` |
-| `cancel_order` | `{"order_id":"<id from placement>"}` while still cancellable |
+### Ordering contract
 
-Preview before placement. A routine order at or below ₹2,000 and within the saved budget will work with only the eight mandatory tools. Discovery filters affect individual searches. To save hard order constraints for mutation and checkout, call the discoverable `set_cart_constraints` tool with the user's explicit limits before adding items. Genie performs this step automatically. The server enforces saved profile rules and constraints that clients declare.
+The examples use all eight mandatory tools. Ordering within the saved budget and up to ₹2,000 requires only the mandatory tools. The seven additional tools handle edits, explicit resets and advanced ordering: `update_cart_item`, `remove_from_cart`, `replace_cart_item`, `clear_cart`, `set_cart_constraints`, `confirm_cart_budget_change` and `acknowledge_high_value_order`. Use `tools/list` for exact JSON schemas and see the [tool contract table](ARCHITECTURE.md#commerce-api-and-mcp-interfaces) for inputs, results and side effects. Prices and budgets on search inputs use integer rupees. Cart and order money and arguments ending in `_paise` use integer paise.
 
-External clients are responsible for showing the user the snapshot and obtaining consent before presenting its single-use confirmation ID. For more than ₹2,000, show a separate high-value approval and call `acknowledge_high_value_order` before placement. Genie enforces both interactions through its authenticated conversation controller. A stale or expired preview requires a fresh one and new approval.
+Search and menu filters apply to the current call. Before changing the cart, persist hard limits with `set_cart_constraints`, for example `{"max_total_paise":45000,"exclude_allergens":["soya"],"max_eta_minutes":45}`. Saved profile restrictions and declared cart limits apply throughout checkout. An external client must forward any additional restrictions its user provided.
 
-The commerce and order endpoints above work over REST. The tool names and Inspector steps describe the Phase 5 integration.
+To raise the ceiling, obtain explicit approval for the amount, then call `confirm_cart_budget_change` with `expected_version`, `new_max_total_paise` and `acknowledged:true`. Preview after finishing cart edits. A preview expires in five minutes by default. A newer preview replaces the prior one. Calling `place_order` attests that the external client obtained approval for the displayed snapshot. For a total above ₹2,000, obtain a separate user acknowledgement, then call `acknowledge_high_value_order` with the same `confirmation_id` and `acknowledged:true` before placement. The server records the external client's attestation. The client owns the human interaction. A stale or expired preview requires a fresh preview and fresh approval.
+
+Tool responses set `structuredContent` to `{"ok":true,"data":{...}}` on success or `{"ok":false,"error":{"code":"...","message":"...","details":{},"request_id":"..."}}` on rejection. A JSON text block mirrors the object. Failed tool executions set `isError:true`. For example, an expired preview returns `CONFIRMATION_EXPIRED` and a consumed one returns `CONFIRMATION_CONSUMED`. Missing or unusable bearer credentials yield HTTP 401. Protocol errors such as an unknown tool use JSON-RPC errors.
 
 ## Tests and evaluations
 
-Run the checks from the repository root. Set `TWIGGY_TEST_DATABASE_URL` to a disposable local PostgreSQL database whose role can create schemas. Integration tests create and remove their own isolated schemas. The PostgreSQL tests skip without that variable. The original-catalog integration test also needs the organizer files. A synthetic fixture covers migration and ingestion in CI.
+Run the checks from the repository root. Set `TWIGGY_TEST_DATABASE_URL` to a disposable local PostgreSQL database whose role can create schemas. Integration tests create and remove their own isolated schemas. PostgreSQL tests skip without that variable. The original-catalog tests need the organizer files. A synthetic fixture covers migration, ingestion and MCP contracts in CI. For the optional automated Inspector workflow, run the pinned Inspector CLI once and set `TWIGGY_INSPECTOR_ENTRY` to the installed package launcher.
+
+```powershell
+npx.cmd --yes '@modelcontextprotocol/inspector@2.5.0' --cli --help | Out-Null
+$twiggyNpmCache = npm.cmd config get cache
+$twiggyInspectorPackage = Get-ChildItem -Path (Join-Path $twiggyNpmCache '_npx/*/node_modules/@modelcontextprotocol/inspector/package.json') |
+  Where-Object { (Get-Content -Raw -LiteralPath $_.FullName | ConvertFrom-Json).version -eq '2.5.0' } |
+  Select-Object -First 1
+$env:TWIGGY_INSPECTOR_ENTRY = Join-Path $twiggyInspectorPackage.DirectoryName 'clients/launcher/build/index.js'
+.\.venv\Scripts\uv.exe run --directory backend --locked pytest -qs tests/test_mcp.py
+```
 
 ```powershell
 .\.venv\Scripts\uv.exe run --directory backend --locked ruff format --check app tests scripts migrations
@@ -297,12 +328,18 @@ The implementation plan includes pytest for deterministic rules and integration 
 | Phase 2 auth and regressions | 42 tests passed against PostgreSQL 17.12, including the eight foundation tests. Ruff, strict mypy and compilation passed. Live Uvicorn verified signup, login, profile editing, refresh, logout and evaluator minting with web-scope rejection. Frontend checks and production build passed. |
 | Phase 3 commerce and regressions | 70 backend tests passed on PostgreSQL, including all 42 previous checks. Alembic revision 0002 upgraded, downgraded to 0001, upgraded again and matched the models. Live Uvicorn exercised all eight commerce routes against the supplied catalog, including a budget rejection with unchanged cart and version. Frontend checks and production build passed. |
 | Phase 4 checkout and lifecycle | 106 PostgreSQL-backed tests passed, including the 70 earlier checks. Revision 0003 upgraded, downgraded to 0002, re-upgraded and matched the models. Ten concurrent placements committed one order. Live HTTP verified ordinary cancellation and separate approvals for a ₹2,058 order, then a restarted worker persisted the complete timeline. Ruff, mypy, compilation and the frontend build passed. |
-| Real MCP client tests | Planned for Phase 5. |
+| Phase 5 authenticated MCP | 123 PostgreSQL-backed tests passed, including the previous 106 and 17 MCP cases. Inspector 2.5.0 connected with an evaluator bearer, negotiated `2025-11-25`, passed strict discovery of all 15 tools, and ordered D0001 from R001 for ₹343 with a 37-minute ETA at simulated 20:00 IST. PostgreSQL counted zero orders after preview and one after placement. Replay returned `CONFIRMATION_CONSUMED`. The persisted timeline was `PLACED → CANCELLED`. The Python SDK also exercised `2026-07-28` discovery and tool execution. |
+| Phase 5 security and reliability | Ten concurrent placements produced one order and nine consumed-confirmation responses. Eight known injected catalog descriptions were exercised against the original dataset. All tested server lifespans closed with no checked-out database connections. In 20 warm SDK menu calls over loopback, median latency was 22.1 ms and p95 was 28.9 ms. Inspector commands took 632–943 ms including Node process startup. These are local observations. |
 | Live task success, constraint violation count/rate, calls, latency, token usage and cost | Pending live evaluation. |
 | Evaluation failure, fix and measured rerun | Pending first real run. |
 
 ## Deployment and operating constraints
 
-The planned release uses Vercel for Next.js, Render for the backend and Neon for PostgreSQL. Each deployment requires separate approval. Verify the backend foundation first, public /mcp after Phase 5, the primary frontend experience after Phase 7, and the final integrated release in Phase 10. Render can use the repository root, a build command of `python -m pip install uv==0.14.0 && uv sync --project backend --locked --no-dev`, and a start command of `uv run --directory backend --locked --no-dev uvicorn app.main:create_app --factory --host 0.0.0.0 --port "$PORT"`. Set Python 3.11 and the private Neon `DATABASE_URL` with TLS metadata, and set readiness to `/health/ready`. This is a proposed host configuration. Local startup uses the same application factory. See [deployment architecture](ARCHITECTURE.md#deployment-and-limitations).
+The planned release uses Vercel for Next.js, Render for the backend and Neon for PostgreSQL. Local MCP verification is complete. Public HTTPS, ingress and managed database interoperability remain separate verification steps after deployment approval. See [deployment architecture](ARCHITECTURE.md#deployment-and-limitations).
+
+1. Configure Render for Python 3.11 at the repository root. Use build command `python -m pip install uv==0.14.0 && uv sync --project backend --locked --no-dev` and start command `uv run --directory backend --locked --no-dev uvicorn app.main:create_app --factory --host 0.0.0.0 --port "$PORT"`. Keep ASGI lifespan enabled.
+2. Configure a private `JWT_SECRET`, deployment-specific `JWT_ISSUER`, TLS PostgreSQL `DATABASE_URL` and direct `MIGRATION_DATABASE_URL`. Run migrations and import the authorized catalog before admitting evaluator traffic. Configure `/health/ready` with the managed database.
+3. Set `ALLOWED_MCP_HOSTS` to the exact public Host forwarded to the app, `ALLOWED_MCP_ORIGINS` to any approved Inspector or browser-proxy origins, and `EVAL_TOKEN_ENABLED=true` when accepting evaluator runs. HTTPS ingress must preserve the exact `/mcp` path, `Authorization`, `Accept`, `Content-Type` and MCP protocol headers. It must pass through JSON-RPC responses and preserve `Cache-Control: no-store`. The SDK caps request bodies at 64 KiB.
+4. Configure ingress and clients with bounded timeouts. `MCP_STATEMENT_TIMEOUT_SECONDS` defaults to 15 seconds per SQL statement. PostgreSQL connection and pool waits each have a three-second limit. The Python client defaults to 20 seconds for HTTP and SDK reads. Give ingress a margin above the client timeout. After approval, repeat Inspector initialization, discovery and checkout against the HTTPS URL and check readiness and lifecycle recovery on restart.
 
 The project simulates orders and calculates approximate delivery times. City-centroid fallback is labeled in responses when the user has supplied no coordinates. Allergy checks use the supplied labels and conservative policy for unknown data. The catalog lacks cross-contact information. Prices come from the catalog, and the simulated total has no delivery fee or tax. Authentication, order ownership checks, replay controls and database transactions are enforced by the backend design. Dataset strings and raw tool payloads are kept out of privileged instructions, and public traces are sanitized.

@@ -25,9 +25,10 @@ from app.models import Profile, User, WebSession
 from app.rate_limits import consume_rate_limit
 from app.security import (
     DUMMY_PASSWORD_HASH,
+    TokenIdentity,
     TokenPurpose,
     TokenRejected,
-    authenticate_token,
+    authenticate_principal,
     hash_password,
     issue_token,
     password_hasher,
@@ -66,18 +67,25 @@ def unauthorized() -> HTTPException:
     return HTTPException(401, "Authentication failed", headers={"WWW-Authenticate": "Bearer"})
 
 
-def current_user(
+def current_web_principal(
     db: Db,
     settings: AppSettings,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-) -> User:
+) -> tuple[User, TokenIdentity]:
     require_jwt(settings)
     if credentials is None:
         raise unauthorized()
     try:
-        return authenticate_token(db, settings, credentials.credentials, TokenPurpose.WEB)
+        return authenticate_principal(db, settings, credentials.credentials, TokenPurpose.WEB)
     except TokenRejected:
         raise unauthorized() from None
+
+
+WebPrincipal = Annotated[tuple[User, TokenIdentity], Depends(current_web_principal)]
+
+
+def current_user(principal: WebPrincipal) -> User:
+    return principal[0]
 
 
 CurrentUser = Annotated[User, Depends(current_user)]
@@ -250,6 +258,14 @@ def me(user: CurrentUser) -> MeResponse:
     if user.email is None:
         raise unauthorized()
     return MeResponse(id=user.id, email=user.email)
+
+
+@router.post("/auth/mcp-token")
+def mint_mcp_token(principal: WebPrincipal, settings: AppSettings) -> TokenResponse:
+    user, identity = principal
+    return TokenResponse(
+        token=issue_token(settings, TokenPurpose.EXTERNAL_MCP, user.id, identity.session_id)
+    )
 
 
 def profile_response(profile: Profile) -> ProfileResponse:

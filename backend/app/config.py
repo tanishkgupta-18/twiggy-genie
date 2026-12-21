@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     web_access_token_ttl_seconds: int = Field(default=900, gt=0, le=3600)
     web_refresh_ttl_seconds: int = Field(default=604800, gt=0, le=2592000)
     eval_token_ttl_seconds: int = Field(default=3600, gt=0, le=86400)
+    mcp_token_ttl_seconds: int = Field(default=900, gt=0, le=3600)
+    mcp_statement_timeout_seconds: float = Field(default=15.0, ge=0.001, le=60)
+    allowed_mcp_hosts: str = "127.0.0.1:*,localhost:*,[::1]:*"
+    allowed_mcp_origins: str = "http://localhost:6274,http://127.0.0.1:6274"
     eval_token_enabled: bool = False
     eval_token_limit_per_ip_per_minute: int = Field(default=30, gt=0)
     eval_token_limit_global_per_minute: int = Field(default=180, gt=0)

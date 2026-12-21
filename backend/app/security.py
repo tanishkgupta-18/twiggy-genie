@@ -24,6 +24,7 @@ password_slots = BoundedSemaphore(2)
 class TokenPurpose(StrEnum):
     WEB = "web"
     EVALUATOR = "eval"
+    EXTERNAL_MCP = "external_mcp"
 
     @property
     def audience(self) -> str:
@@ -70,11 +71,11 @@ def issue_token(
     session_id: UUID | None = None,
 ) -> str:
     now = datetime.now(UTC)
-    ttl = (
-        settings.web_access_token_ttl_seconds
-        if purpose is TokenPurpose.WEB
-        else settings.eval_token_ttl_seconds
-    )
+    ttl = {
+        TokenPurpose.WEB: settings.web_access_token_ttl_seconds,
+        TokenPurpose.EVALUATOR: settings.eval_token_ttl_seconds,
+        TokenPurpose.EXTERNAL_MCP: settings.mcp_token_ttl_seconds,
+    }[purpose]
     claims = {
         "sub": str(user_id),
         "iss": settings.jwt_issuer,
@@ -103,12 +104,12 @@ def decode_token(settings: Settings, raw: str, purpose: TokenPurpose) -> TokenId
         if claims["purpose"] != purpose.value:
             raise TokenRejected
         sid = claims.get("sid")
-        if purpose is TokenPurpose.WEB and not isinstance(sid, str):
+        if purpose is not TokenPurpose.EVALUATOR and not isinstance(sid, str):
             raise TokenRejected
         if purpose is TokenPurpose.EVALUATOR and sid is not None:
             raise TokenRejected
         return TokenIdentity(UUID(claims["sub"]), UUID(sid) if sid is not None else None)
-    except (jwt.InvalidTokenError, ValueError, TypeError):
+    except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError):
         raise TokenRejected from None
 
 
@@ -118,11 +119,21 @@ def authenticate_token(
     raw: str,
     purpose: TokenPurpose,
 ) -> User:
+    return authenticate_principal(db, settings, raw, purpose)[0]
+
+
+def authenticate_principal(
+    db: Session,
+    settings: Settings,
+    raw: str,
+    purpose: TokenPurpose,
+) -> tuple[User, TokenIdentity]:
     identity = decode_token(settings, raw, purpose)
     user = db.get(User, identity.user_id)
-    if user is None or user.kind != purpose.value:
+    expected_kind = "eval" if purpose is TokenPurpose.EVALUATOR else "web"
+    if user is None or user.kind != expected_kind:
         raise TokenRejected
-    if purpose is TokenPurpose.WEB:
+    if purpose is not TokenPurpose.EVALUATOR:
         session = db.get(WebSession, identity.session_id)
         if (
             session is None
@@ -131,4 +142,14 @@ def authenticate_token(
             or session.expires_at <= datetime.now(UTC)
         ):
             raise TokenRejected
-    return user
+    return user, identity
+
+
+def authenticate_mcp_owner(db: Session, settings: Settings, raw: str) -> UUID:
+    for purpose in (TokenPurpose.EVALUATOR, TokenPurpose.EXTERNAL_MCP):
+        try:
+            user = authenticate_token(db, settings, raw, purpose)
+        except TokenRejected:
+            continue
+        return user.id
+    raise TokenRejected
