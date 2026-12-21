@@ -1,9 +1,10 @@
 """Configuration shared by the backend entry points."""
 
+from datetime import time
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -35,6 +36,19 @@ class Settings(BaseSettings):
     auth_limit_per_ip_per_minute: int = Field(default=20, gt=0)
     auth_limit_global_per_minute: int = Field(default=120, gt=0)
     allowed_web_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    catalog_service_clock: Literal["live", "simulation"] = "live"
+    catalog_simulated_local_time: time | None = None
+    delivery_speed_kmh: float = Field(default=20.0, gt=0, le=200)
+    min_travel_minutes: int = Field(default=1, ge=1, le=60)
+
+    @model_validator(mode="after")
+    def check_service_clock(self) -> "Settings":
+        value = self.catalog_simulated_local_time
+        if self.catalog_service_clock == "simulation" and value is None:
+            raise ValueError("CATALOG_SIMULATED_LOCAL_TIME is required in simulation mode")
+        if value is not None and value.tzinfo is not None:
+            raise ValueError("CATALOG_SIMULATED_LOCAL_TIME must be a local wall time")
+        return self
 
     @field_validator("database_url", "migration_database_url")
     @classmethod

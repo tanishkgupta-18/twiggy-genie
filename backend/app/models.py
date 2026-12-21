@@ -9,9 +9,11 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -145,6 +147,7 @@ class Restaurant(Base):
 class Dish(Base):
     __tablename__ = "dishes"
     __table_args__ = (
+        UniqueConstraint("id", "restaurant_id", name="uq_dishes_id_restaurant"),
         CheckConstraint("rating BETWEEN 0 AND 5", name="ck_dishes_rating"),
         CheckConstraint("price_paise > 0", name="ck_dishes_price"),
         CheckConstraint("prep_minutes BETWEEN 1 AND 1440", name="ck_dishes_prep"),
@@ -183,3 +186,108 @@ class Dish(Base):
     rating: Mapped[float]
     orderable: Mapped[bool]
     quarantine_reason: Mapped[str | None] = mapped_column(Text)
+
+
+class Cart(Base):
+    __tablename__ = "carts"
+    __table_args__ = (
+        CheckConstraint("status IN ('ACTIVE', 'ORDERED', 'ABANDONED')", name="ck_carts_status"),
+        CheckConstraint("version > 0", name="ck_carts_version"),
+        CheckConstraint(_ALLERGEN_CHECK, name="ck_carts_allergens"),
+        CheckConstraint(
+            f"max_total_paise BETWEEN 0 AND {MAX_BUDGET_RUPEES * 100}",
+            name="ck_carts_budget",
+        ),
+        CheckConstraint("max_eta_minutes > 0", name="ck_carts_eta"),
+        CheckConstraint(
+            "min_spice BETWEEN 0 AND 5 AND max_spice BETWEEN 0 AND 5 AND min_spice <= max_spice",
+            name="ck_carts_spice",
+        ),
+        UniqueConstraint("id", "restaurant_id", name="uq_carts_id_restaurant"),
+        UniqueConstraint("user_id", "version", name="uq_carts_user_version"),
+        Index(
+            "uq_carts_active_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    restaurant_id: Mapped[str | None] = mapped_column(
+        ForeignKey("restaurants.id", ondelete="RESTRICT")
+    )
+    status: Mapped[str] = mapped_column(String(9), server_default="ACTIVE")
+    version: Mapped[int] = mapped_column(BigInteger)
+    max_total_paise: Mapped[int | None] = mapped_column(BigInteger)
+    diet: Mapped[Diet | None] = mapped_column(
+        Enum(
+            Diet,
+            values_callable=lambda enum: [item.value for item in enum],
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            name="ck_carts_diet",
+        )
+    )
+    allergens: Mapped[list[str]] = mapped_column(
+        ARRAY(String), server_default=text("'{}'::varchar[]")
+    )
+    max_eta_minutes: Mapped[int | None]
+    min_spice: Mapped[int | None]
+    max_spice: Mapped[int | None]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class CartItem(Base):
+    __tablename__ = "cart_items"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["cart_id", "restaurant_id"],
+            ["carts.id", "carts.restaurant_id"],
+            name="fk_cart_items_cart_restaurant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["dish_id", "restaurant_id"],
+            ["dishes.id", "dishes.restaurant_id"],
+            name="fk_cart_items_dish_restaurant",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("quantity BETWEEN 1 AND 99", name="ck_cart_items_quantity"),
+        Index("ix_cart_items_dish_restaurant", "dish_id", "restaurant_id"),
+    )
+
+    cart_id: Mapped[UUID] = mapped_column(primary_key=True)
+    dish_id: Mapped[str] = mapped_column(String(5), primary_key=True)
+    restaurant_id: Mapped[str] = mapped_column(String(4))
+    quantity: Mapped[int]
+
+
+class CartQuantityTarget(Base):
+    __tablename__ = "cart_quantity_targets"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["cart_id", "restaurant_id"],
+            ["carts.id", "carts.restaurant_id"],
+            name="fk_cart_targets_cart_restaurant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["dish_id", "restaurant_id"],
+            ["dishes.id", "dishes.restaurant_id"],
+            name="fk_cart_targets_dish_restaurant",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("quantity BETWEEN 1 AND 99", name="ck_cart_targets_quantity"),
+        Index("ix_cart_targets_dish_restaurant", "dish_id", "restaurant_id"),
+    )
+
+    cart_id: Mapped[UUID] = mapped_column(primary_key=True)
+    dish_id: Mapped[str] = mapped_column(String(5), primary_key=True)
+    restaurant_id: Mapped[str] = mapped_column(String(4))
+    quantity: Mapped[int]

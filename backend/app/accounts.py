@@ -279,6 +279,12 @@ def edit_profile(body: ProfilePatch, user: CurrentUser, db: Db) -> ProfileRespon
     if profile is None:
         raise HTTPException(404, "Profile unavailable")
     changes = body.model_dump(exclude_unset=True)
+    if (
+        "city" in changes
+        and changes["city"] != profile.city
+        and not {"lat", "lng"} & changes.keys()
+    ):
+        changes.update(lat=None, lng=None)
     if "budget" in changes:
         changes["budget_paise"] = body.budget * 100 if body.budget is not None else None
         del changes["budget"]

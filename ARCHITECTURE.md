@@ -44,8 +44,9 @@ Proposed repository layout uses `backend/app/{api,core,models,schemas,services,m
 ## Data and concurrency
 
 Phase 2 implements `users`, `profiles`, `web_sessions`, `rate_limit_windows`,
-`restaurants` and `dishes` in Alembic revision `0001`. The remaining entities
-in the diagram describe later phases. Entity relationships use UUID owners and
+`restaurants` and `dishes` in Alembic revision `0001`. Phase 3 adds `carts`,
+`cart_items` and `cart_quantity_targets` in revision `0002`. Order,
+confirmation and conversation entities describe later phases. Relationships use UUID owners and
 source-string restaurant/dish IDs. PostgreSQL stores monetary amounts as bigint
 paise, profile diet as a checked string mapped to a Python enum, and auth
 timestamps as timezone-aware timestamps. Source availability and parsed local
@@ -61,6 +62,8 @@ erDiagram
     RESTAURANT o|--o{ CART : serves
     CART ||--o{ CART_ITEM : contains
     DISH ||--o{ CART_ITEM : references
+    CART ||--o{ CART_QUANTITY_TARGET : constrains
+    DISH ||--o{ CART_QUANTITY_TARGET : references
     CART ||--o{ CONFIRMATION : previews
     USER ||--o{ CUSTOMER_ORDER : owns
     RESTAURANT ||--o{ CUSTOMER_ORDER : serves
@@ -78,12 +81,24 @@ erDiagram
 |---|---|
 | Users, profiles, web sessions | UUID user PK, normalized unique login email, password hash, kind and timestamps. Profile PK/FK user ID, address, paired lat/lng, city, diet enum, normalized allergen array, optional default budget in paise, profile revision. Web session UUID, FK user, hashed rotating refresh credential, expiry and revoked time. Eval users get profile rows and no login credential. |
 | Restaurants, dishes | Source IDs as PKs, typed columns for source fields, FK dish to restaurant, parsed local open/close times, orderable metadata status. Index restaurants by city/cuisine and dishes by restaurant and diet. Use checks for coordinate ranges, valid enums, ratings, spice, monetary and prep ranges. Names are display text. Allergen arrays have a validated seven-label domain and no duplicates. |
-| Carts, cart items | UUID cart and owner FK, optional restaurant FK, `ACTIVE/ORDERED/ABANDONED`, nonnegative version, order timestamps and typed cart constraints including default override record. Partial unique owner index for active carts. Cart items have composite PK `(cart_id,dish_id)`, positive bounded quantity and same-restaurant integrity via service checks and composite FKs where applicable. |
+| Carts, cart items, cart quantity targets | UUID cart and owner FK, optional restaurant FK, `ACTIVE/ORDERED/ABANDONED`, positive owner-scoped version, UTC creation/update timestamps, optional maximum total in paise, optional diet, allergy exclusions, maximum ETA and spice bounds. A partial unique index permits one active cart per owner. Items and quantity targets use `(cart_id,dish_id)` primary keys and composite foreign keys to the cart and dish, both paired with the same restaurant ID. Quantities are 1–99. The budget-approval record is planned for Phase 4. |
 | Confirmations, approval events | UUID internal confirmation PK, unique digest of a random opaque ID, cart and owner FK, revision, profile revision, immutable sorted preview snapshot and payable, approval channel, expiry, invalidation/consumption timestamps. Approval events store owner, confirmation, optional conversation, kind and unique action ID. Enforce one event per required stage and scoped ownership. Index pending confirmations by cart and expiry. |
 | Orders, order items, events | UUID order, owner/cart/restaurant FKs, unique cart and confirmation FKs, price and item-name snapshots, delivery snapshot, status, next transition time, ETA and timestamps. Item rows snapshot source ID, quantity, unit price, diet/allergens and name. Order events have one sequence per order and effective time; index history by owner/time and due work by status/time. Cancellation is terminal with a recorded reason. |
 | Conversations, messages | UUID conversation plus owner, revision, typed workflow state and bounded turn reservation with expiry. Messages have role, turn ID, sequence, bounded text/structured display payload and status. Use unique turn/action IDs with per-owner lookup, and an owner/recent index. Keep current cart and approvals authoritative in their own tables. Historical preference analysis uses past orders initially. |
 
 Use UTC timestamps and preserve the open-hours timezone separately. Scope all reads and updates by owner and use same-owner composite references for irreversible records. Use explicit transactions and a consistent lock order: profile, cart, confirmation, order for related checkout writes. Profile edits and order/cart mutations serialize on the same owner. Workers lock order rows only. Use a database lease or idempotent mutation key for application retries where appropriate; placement relies on the unique cart and confirmation FKs. Replacement is one transaction. No transaction is held across an LLM call or a UI interaction.
+
+Cart reads hold a shared profile lock for a consistent multi-query snapshot. A write
+locks the owner's profile and active cart before validating the optional revision,
+including when the first edit creates a cart. Versions advance on successful
+changes and remain unique across cart resets for an owner. Clear marks the
+cart abandoned. A new cart receives a higher version so a delayed request for the
+old cart cannot match it. Removing the final item retains the restaurant binding
+and active constraints until explicitly cleared. Add, increase and replace
+validate the full resulting cart. Reductions and removals can proceed when profile
+or catalog changes have invalidated the remainder. Failed mutations roll back
+both line changes and versions. Quantity targets are independent validated records,
+which allow a staged incomplete basket and block over-target increases.
 
 ## Authentication and security
 
@@ -153,11 +168,11 @@ REST JSON endpoints use `/api` and bearer auth except signup, login, session ref
 | POST /api/auth/mcp-token | Signed-in user explicitly requests an external client token in settings → short-lived external MCP bearer bound to the issuing web session. This route is outside the agent tool allowlist. |
 | GET, PATCH /api/profile | Own profile by web bearer. Patch fields are `address, city, lat, lng, diet, allergens, budget`; budget is integer rupees. Returns those fields plus `revision`, incremented only after a persisted change; no caller-specified owner. |
 | POST /api/eval/token | Required body `{diet,allergens,city,budget}` using integer rupees, accepts all four diets → exactly `{token}`. |
-| GET /api/restaurants, /api/restaurants/{restaurant_id}/menu | Search filters or menu input below → paged matching restaurants and eligible menu items. |
+| GET /api/restaurants, /api/restaurants/{restaurant_id}/menu | Read-only paged search/menu → structured summaries, eligible dishes, next cursor and active availability mode. Menus are browsable when the restaurant is closed. |
 | GET /api/cart, POST /api/cart/items | Current cart → cart or null; add `{dish_id,quantity,expected_version?}` → updated cart. |
-| PATCH, DELETE /api/cart/items/{dish_id} | Set quantity or remove using a cart revision when available → updated cart. |
-| POST /api/cart/replace, /api/cart/clear | Replace one line by ID and quantity or consciously clear all lines → updated cart. |
-| POST /api/cart/constraints, /api/cart/budget-confirmations | Persist narrowing filters; record explicit new cart spending limit/policy acknowledgement tied to displayed cart version. |
+| PATCH, DELETE /api/cart/items/{dish_id} | PATCH takes `{quantity,expected_version?}`. DELETE takes optional `expected_version` in the query. Both return the current cart summary. |
+| POST /api/cart/replace, /api/cart/clear | Replace with `{old_dish_id,new_dish_id,quantity,expected_version?}` → cart. Explicitly clear with optional `{expected_version}` → `{cart:null}`. |
+| POST /api/cart/constraints, /api/cart/budget-confirmations | Phase 3 constraints persist narrowing filters and explicit quantity targets. Raising the effective ceiling returns `BUDGET_CHANGE_REQUIRED`. Phase 4 will add the explicit budget confirmation action tied to a version. |
 | POST /api/orders/preview, /api/orders | Generate preview from current cart; place with `{confirmation_id}` and matching durable web approval evidence. Same checkout service as MCP. |
 | POST /api/orders/approvals | First-party user action `{preview_ref,stage,action_id}` → record matching first/second approval against current preview. Genie uses its conversation action endpoint below. |
 | GET /api/orders, /api/orders/{order_id} | Paged order history or order details, current status and timeline. |
@@ -165,7 +180,39 @@ REST JSON endpoints use `/api` and bearer auth except signup, login, session ref
 | POST, GET /api/conversations; GET /api/conversations/{id} | Create, list or fetch owned conversations and recent messages. |
 | POST /api/conversations/{id}/turns | `{turn_id,text}` → SSE stream. Reconcile from saved state after disconnect. |
 | POST /api/conversations/{id}/actions | Authenticated UI/text action `{action_id,preview_ref,stage}` or equivalent typed cart/budget input → result or stream. Raw “yes” is recognized from the user-message channel in the exact pending state. |
-| GET /health/live, /health/ready | Process liveness and bounded DB/schema/catalog readiness respectively. |
+| GET /health/live, /health/ready | Process liveness and bounded database connectivity. Alembic checks schema alignment separately. |
+
+Phase 3 applies discovery predicates to the same source dish through
+`discovery.search_restaurants` and `discovery.get_menu`. Search defaults to the
+profile city, and an explicit city allows browsing elsewhere. Cart edits still
+require that the restaurant match the profile delivery city. In search, `query`
+matches restaurant or dish names, `restaurant_name` and `dish_name` narrow
+independently, and cuisine is a case-insensitive exact label. City names use the
+catalog normalization. `min_rating` refers to the restaurant. `max_price`
+is a per-dish rupee limit. `budget` applies to `quantity × unit price`, subject
+to any lower saved ceiling. Use `strict_budget=true` for a strict request cap.
+Menus apply saved diet and allergy restrictions and the requested item filters.
+They allow browsing above a saved budget. Ranked restaurants use descending
+rating and stable source ID. Eligible dishes use price, prep time and source
+ID. Each search card includes up to five matches. The cursor is a stringified
+offset into results for the same query and catalog/clock conditions.
+
+`commerce_policy.DeliveryPolicy` supplies the live or explicit simulation
+clock and converts Haversine distance into minutes. Exact coordinates are used
+only in the matching city, otherwise the city centroid is flagged as
+approximate. Travel is rounded up and has a configurable minimum. Item ETA is
+prep plus travel. Cart ETA uses maximum prep plus travel, irrespective of
+quantity. Changing profile city without new coordinates clears the old
+coordinates. The API returns `service_clock` and an approximation flag on
+relevant estimates. Catalog text descriptions remain stored and are omitted
+from commerce DTOs. Empty source allergen lists indicate no catalog labels.
+
+The REST handlers pass the authenticated UUID, validated models and delivery
+policy to these services. A future MCP adapter can call the same functions
+and `CartService` methods with a verified owner. Use a database session scoped
+to each request and translate `CommerceError` into the transport's typed error
+shape. The service owns cart mutation commit/rollback. Authentication and
+the evaluator token contract remain under the Phase 2 routes.
 
 ```mermaid
 sequenceDiagram

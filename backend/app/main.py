@@ -5,13 +5,18 @@ from contextlib import asynccontextmanager
 from typing import Literal, cast
 
 from fastapi import FastAPI, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.accounts import router
+from app.commerce_api import error_response, handle_commerce_error, is_commerce_path
+from app.commerce_api import router as commerce_router
+from app.commerce_policy import CommerceError
 from app.config import Settings
 from app.database import check_database, create_database_engine
 
@@ -40,22 +45,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Twiggy Genie API", version="0.1.0", lifespan=lifespan)
     app.include_router(router)
+    app.include_router(commerce_router)
+    app.exception_handler(CommerceError)(handle_commerce_error)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        if is_commerce_path(request.url.path):
+            code = {
+                401: "AUTHENTICATION_REQUIRED",
+                404: "NOT_FOUND",
+                503: "SERVICE_UNAVAILABLE",
+            }.get(
+                exc.status_code,
+                "HTTP_ERROR",
+            )
+            return error_response(exc.status_code, code, str(exc.detail), headers=exc.headers)
+        return await http_exception_handler(request, exc)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if is_commerce_path(request.url.path):
+            return error_response(422, "INVALID_REQUEST", "Invalid commerce input")
         return JSONResponse(status_code=422, content={"detail": "Invalid request"})
 
     @app.exception_handler(SQLAlchemyError)
     async def unavailable_database(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+        if is_commerce_path(request.url.path):
+            return error_response(503, "SERVICE_UNAVAILABLE", "Database operation unavailable")
         return JSONResponse(status_code=503, content={"detail": "Database operation unavailable"})
 
     @app.middleware("http")
-    async def prevent_caching_accounts(
+    async def prevent_caching_private_responses(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         response = await call_next(request)
-        if request.url.path.startswith(("/api/auth/", "/api/eval/", "/api/profile")):
+        if is_commerce_path(request.url.path) or request.url.path.startswith(
+            ("/api/auth/", "/api/eval/", "/api/profile")
+        ):
             response.headers["Cache-Control"] = "no-store"
         return response
 

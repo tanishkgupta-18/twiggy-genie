@@ -2,7 +2,7 @@
 
 Twiggy Genie is an AI food-ordering project for the India AI Open. A commerce backend serves a seeded restaurant catalog, carts and simulated orders. An authenticated remote MCP server exposes those operations to external assistants. Genie, the first-party web assistant, uses the same tools for natural-language discovery, cart revisions, checkout and order tracking.
 
-**Current status:** Phase 2 adds PostgreSQL migrations, catalog ingestion, account sessions, profile endpoints and evaluator token minting. The web UI remains a foundation page. Commerce and MCP tool examples describe later phases.
+**Current status:** Phase 3 adds authenticated restaurant and menu discovery, availability and ETA, and versioned carts. The web UI remains a foundation page. Checkout, order lifecycle, MCP and Genie are later phases.
 
 - [Competition requirements](REQUIREMENTS.md)
 - [Architecture, API and MCP contracts](ARCHITECTURE.md)
@@ -51,7 +51,7 @@ On Linux, use `python3.11 -m venv .venv`, substitute `./.venv/bin/python` and `.
 
 Obtain the files from the organizer's [assignment](REQUIREMENTS.md) and extract them into `data/` before running the importer. You can pass `--data-dir` for a different directory. The importer compares all 120 restaurants and 3,000 dishes to the typed CSV copies, validates IDs and relationships, and upserts both tables in one transaction. An inconsistent or malformed source aborts before writing. Unsafe dish labels that can be preserved are recorded as non-orderable with a reason. The report includes input checksums, source and database counts, and quarantines. The original intent file remains separate from the database seed. The local data directory is Git-ignored pending redistribution permission.
 
-Auth and data management use the settings below. Browser integration, availability simulation and the model provider settings take effect in later phases.
+Auth, data management and commerce use the settings below. Browser integration, order simulation and the model provider use the settings in their later phases.
 
 | Settings | Purpose |
 |---|---|
@@ -63,6 +63,7 @@ Auth and data management use the settings below. Browser integration, availabili
 | `ALLOWED_WEB_ORIGINS`, `ALLOWED_MCP_HOSTS`, `ALLOWED_MCP_ORIGINS`, `MCP_INTERNAL_URL`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_API_BASE_URL` | Allowed auth request Origin values and future browser/MCP settings. Use exact origins and approved proxy settings when hosted. |
 | `GENIE_PREVIEW_ENCRYPTION_KEY`, `CONFIRMATION_TTL_SECONDS` | Planned preview credential and checkout expiry settings. |
 | `CATALOG_SERVICE_CLOCK`, `CATALOG_SIMULATED_LOCAL_TIME` | `live` defaults to actual Asia/Kolkata time. `simulation` requires an explicit local time. Both use the seeded open flag and opening hours, including overnight hours. |
+| `DELIVERY_SPEED_KMH`, `MIN_TRAVEL_MINUTES` | Travel uses a default speed of 20 km/h and takes at least one minute. |
 | `ORDER_SIMULATION_MODE`, `ORDER_ACCELERATED_STEP_SECONDS` | Separate settings for order-status progression. Accelerated mode shortens state transitions while delivery estimates still use prep and distance. |
 | `LLM_PROVIDER`, `GEMINI_MODEL`, `GEMINI_API_KEY` | Server-side provider configuration. Live runs use an authorized key and pin the model. |
 
@@ -91,6 +92,84 @@ $twiggyHeaders = @{ Authorization = "Bearer $twiggyAccess" }
 Invoke-RestMethod -Uri "$twiggyApiBaseUrl/api/profile" -Headers $twiggyHeaders
 Invoke-RestMethod -Method Post -Uri "$twiggyApiBaseUrl/api/auth/logout" -WebSession $twiggyWebSession
 ```
+
+## Commerce API
+
+Every commerce endpoint requires a web access bearer. Successful cart writes
+return the current cart with its version, line totals, ETA, constraints and
+warnings. Errors include `error.code`, `error.message`, `error.details`
+and `error.request_id`. The evaluator bearer remains scoped for future MCP use.
+
+| Method and path | Request and result |
+|---|---|
+| GET /api/restaurants | `city`, `restaurant_name`, `dish_name`, `query` (matches either name), `cuisine`, `diet`, repeatable `exclude_allergens`, `max_price`, `budget`, `strict_budget`, `quantity`, `min_rating`, `min_spice`, `max_spice`, `max_eta_minutes`, `open_only`, `limit` and `cursor`. Returns ranked restaurants and eligible dishes. |
+| GET /api/restaurants/{restaurant_id}/menu | Accepts `query`, `dish_name`, `diet`, repeatable `exclude_allergens`, `max_price`, `min_spice`, `max_spice`, `max_eta_minutes`, `limit` and `cursor`. Returns the catalog menu matches and the restaurant's current open flag. |
+| GET /api/cart | Returns `{cart:null}` until a cart is initialized, otherwise returns `{cart:{...}}`. |
+| POST /api/cart/items | `{dish_id,quantity,expected_version?}` adds units to a line. Quantity defaults to one. |
+| PATCH /api/cart/items/{dish_id} | `{quantity,expected_version?}` sets the line quantity. |
+| DELETE /api/cart/items/{dish_id} | Removes the line. Send optional `expected_version` as a query parameter. |
+| POST /api/cart/replace | `{old_dish_id,new_dish_id,quantity,expected_version?}` replaces the old line atomically. If the replacement already exists, adds to its quantity. |
+| POST /api/cart/clear | Optional `{expected_version}` abandons the active cart and returns `{cart:null}`. Use this before switching restaurants. |
+| POST /api/cart/constraints | Persists supplied `max_total_paise`, `diet`, `exclude_allergens`, `max_eta_minutes`, spice bounds or `quantity_targets:[{dish_id,quantity}]`. Optional `expected_version`. Spending, diet, allergy, spice and ETA limits can be tightened here. Raising the effective budget requires the separate Phase 4 approval flow. |
+
+The search uses saved diet, allergies and budget by default. Request filters can
+strengthen them. Every predicate must match the same eligible dish. A search
+budget covers `unit price × quantity`; `max_price` is a per-item rupee
+limit. Caps are inclusive unless `strict_budget=true`. For a strictly
+under-₹300 cart cap, persist `max_total_paise: 29999`. Search is read-only.
+Results rank by restaurant rating, then ID. Dishes sort by price, prep time and
+ID. Pass the returned `next_cursor` with the same filters for the next page.
+
+Diet compatibility is veg for `veg`, veg plus the Jain-friendly tag for
+`jain`, veg or egg for `eggetarian`, and all supported types for `nonveg`.
+Allergy aliases such as peanuts and tree nuts normalize to the stored labels.
+Unknown exclusions return 422. Empty lists indicate no catalog labels, and
+quarantined dishes cannot be added. The catalog provides no cross-contact
+guarantee. Descriptions remain in the source data outside the API summaries.
+
+Availability uses the seeded flag and local opening hours with inclusive open
+and exclusive close in Asia/Kolkata. An overnight restaurant can still be open
+after midnight. Closed menus are browsable. Additions, increases and
+replacements require a currently open restaurant. To reproduce the verification
+without waiting for opening hours, explicitly set `CATALOG_SERVICE_CLOCK=simulation`
+and `CATALOG_SIMULATED_LOCAL_TIME=20:00` before starting the API. Live mode uses
+actual IST time.
+
+ETA is max prep time plus Haversine travel time. Travel is rounded up at 20 km/h,
+with a minimum of one minute by default. Dish D0001 at R001 took 11 minutes in
+the HTTP check with coordinates equal to the restaurant's, and 37 minutes
+using the Bengaluru centroid. The two-item cart with D0005 and D0006 took
+31 minutes at that exact location because their prep times were 30 and 18
+minutes. The estimate uses straight-line distance and has no road, traffic
+or geocoding data. The API flags city-centroid estimates explicitly.
+
+After signing in with the earlier example's local credentials, set a Bengaluru
+delivery profile. This example uses explicit simulation for reproducibility.
+
+```powershell
+$twiggyAccess = (Invoke-RestMethod -Method Post -Uri "$twiggyApiBaseUrl/api/auth/login" `
+  -ContentType 'application/json' -Body $twiggySignup).token
+$twiggyHeaders = @{ Authorization = "Bearer $twiggyAccess" }
+$twiggyProfile = @{ city = 'Bengaluru'; diet = 'veg'; budget = 700; lat = 13.04221; lng = 77.61355 } | ConvertTo-Json
+Invoke-RestMethod -Method Patch -Uri "$twiggyApiBaseUrl/api/profile" -Headers $twiggyHeaders `
+  -ContentType 'application/json' -Body $twiggyProfile
+Invoke-RestMethod -Uri "$twiggyApiBaseUrl/api/restaurants?city=Bengaluru&diet=veg&quantity=2&budget=700" -Headers $twiggyHeaders
+Invoke-RestMethod -Uri "$twiggyApiBaseUrl/api/restaurants/R001/menu?query=Mysore%20Masala%20Dosa" -Headers $twiggyHeaders
+$twiggyCart = Invoke-RestMethod -Method Post -Uri "$twiggyApiBaseUrl/api/cart/items" -Headers $twiggyHeaders `
+  -ContentType 'application/json' -Body '{"dish_id":"D0001","quantity":1}'
+$twiggyCart | Select-Object version,total_paise,eta_minutes,eta_is_estimated
+```
+
+In a fresh cart that example returned these fields.
+
+```json
+{"version":1,"total_paise":34300,"eta_minutes":11,"eta_is_estimated":false}
+```
+
+Use the returned version for follow-up mutations. A stale revision or
+different restaurant returns a 409 with an action-oriented error. Failed
+mutations leave items and the version intact. A quantity decrease or removal
+is allowed when a profile change makes an existing basket incompatible.
 
 ## Evaluator token and MCP
 
@@ -135,7 +214,7 @@ Preview before placement. A routine order at or below ₹2,000 and within the sa
 
 External clients are responsible for showing the user the snapshot and obtaining consent before presenting its single-use confirmation ID. For more than ₹2,000, show a separate high-value approval and call `acknowledge_high_value_order` before placement. Genie enforces both interactions through its authenticated conversation controller. A stale or expired preview requires a fresh one and new approval.
 
-The commerce REST routes for restaurants, carts and orders are planned for later phases.
+Order preview, placement and tracking are planned for later phases.
 
 ## Tests and evaluations
 
@@ -162,7 +241,8 @@ The implementation plan includes pytest for deterministic rules and integration 
 | Foundation frontend | Clean locked install, Biome formatting and lint checks, TypeScript, and Next.js production build passed. Development and production HTTP smoke checks returned 200 for the home page. |
 | Phase 2 data | Alembic revision 0001 migrated an empty disposable database, downgraded and upgraded. Repeated seed produced 120 restaurants and 3,000 dishes, with zero invalid or quarantined rows. |
 | Phase 2 auth and regressions | 42 tests passed against PostgreSQL 17.12, including the eight foundation tests. Ruff, strict mypy and compilation passed. Live Uvicorn verified signup, login, profile editing, refresh, logout and evaluator minting with web-scope rejection. Frontend checks and production build passed. |
-| Commerce and real MCP client tests | Planned for later phases. |
+| Phase 3 commerce and regressions | 70 backend tests passed on PostgreSQL, including all 42 previous checks. Alembic revision 0002 upgraded, downgraded to 0001, upgraded again and matched the models. Live Uvicorn exercised all eight commerce routes against the supplied catalog, including a budget rejection with unchanged cart and version. Frontend checks and production build passed. |
+| Real MCP client tests | Planned for Phase 5. |
 | Live task success, constraint violation count/rate, calls, latency, token usage and cost | Pending live evaluation. |
 | Evaluation failure, fix and measured rerun | Pending first real run. |
 

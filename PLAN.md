@@ -1,6 +1,6 @@
 # Twiggy Genie implementation plan
 
-**Status: Phase 2 database and authentication complete and verified locally.** Phase 3 awaits approval. External deployment and GitHub Actions verification require a separate release gate.
+**Status: Phase 3 commerce and cart management complete and verified locally.** Phase 4 awaits approval. External deployment and GitHub Actions verification require a separate release gate.
 
 ## Repository and data inspection
 
@@ -55,7 +55,7 @@ Case 1 also requests spicy food and ETA ≤30 minutes. With minimum spice 4, veg
 |---|---|---|
 | 1. Planning and foundation · locally complete | Applied approved revisions. Scaffolded FastAPI and Next.js, locked dependencies, configured local DB probes, test and lint tools, and CI. | Build/start, lint/types/format, HTTP and PostgreSQL checks passed locally. Early hosted backend verification is separately gated on deployment approval. |
 | 2. Database and auth · locally complete | Added Alembic revision 0001, transactional catalog import, accounts, sessions, profiles and evaluator minting. | Empty upgrade, downgrade/re-upgrade and schema check passed. Repeated import kept 120/3,000 source records. All four evaluator diets minted correctly scoped tokens. Token, identity, authorization and isolation tests passed. |
-| 3. Commerce · pending | Requires Phase 2. Search/menu, ETA, cart CRUD, price arithmetic and availability. | Same-dish filter intersections and sorting pass. ETA fixtures cover exact and fallback location. Real catalog prices drive all totals. Failed edit and replacement leave a valid cart. |
+| 3. Commerce · locally complete | Added authenticated search and menus, reusable availability and ETA, and transactional versioned carts. | Same-dish intersections, deterministic paging, exact and fallback ETA, catalog-priced totals, ownership, concurrency, rollback and earlier regressions passed locally. |
 | 4. Guardrails and orders · pending | Requires Phase 3. Enforce persisted constraints, durable confirmation, lifecycle, accelerated simulation and cancellation. | Allergy, diet, cap and ₹2,000 guards pass. Ten concurrent placements yield one order. Standard/accelerated schedules preserve the same ETA. Restart catch-up and cancellation races pass on PostgreSQL. |
 | 5. MCP · pending | Requires Phase 4. Pin official SDK and Inspector, mount /mcp, verify bearer input and structured errors. Gate public deployment on approval. | Inspector discovers eight exact tool names and documented optional tools. Eval bearer works directly. Real client completes an ordinary order using mandatory tools only. Advanced constraints and denial cases work. After approved deployment, repeat against public /mcp. |
 | 6. Genie · pending | Requires Phase 5. Gemini adapter, LangGraph state, real MCP client, turn/approval routing and SSE. | Trace proves commerce uses MCP. Scripted asks/edits/swap and recovery pass. Live provider smoke runs. Model or tool output cannot approve, and two distinct actions are required above threshold. |
@@ -204,3 +204,64 @@ backend/
 Before any public evaluator release, verify proxy address trust, HTTPS cookie behavior and database capacity. Decide retention for expired sessions and isolated evaluator users; Phase 2 has no background account-pruning job.
 
 Verification used a separate disposable database on port 55433 and a loopback Uvicorn server on port 18002. Setup, migration, seed and PowerShell account examples are in [README.md](README.md). Local verification is complete. To reproduce it, set private local database settings and signing key, migrate and seed, then run the documented checks. For a local evaluator test, explicitly enable the mint endpoint. Approve Phase 3 separately before commerce implementation.
+
+### Phase 3 completion record
+
+**Added files**
+
+```text
+backend/
+  app/
+    carts.py
+    commerce_api.py
+    commerce_policy.py
+    commerce_schemas.py
+    discovery.py
+  migrations/versions/0002_add_versioned_carts.py
+  tests/test_commerce.py
+  tests/test_commerce_policy.py
+```
+
+**Updated files** include `.env.example`, `ARCHITECTURE.md`, `PLAN.md`,
+`README.md`, `backend/app/accounts.py`, `backend/app/config.py`,
+`backend/app/main.py` and `backend/app/models.py`. Existing Phase 1 and
+Phase 2 tests, authentication contracts, dependency pins and the frontend
+source remain in place.
+
+| Acceptance area | Local evidence |
+|---|---|
+| Migration | PostgreSQL 17.12 upgraded from 0001 to 0002, downgraded to 0001, and upgraded again. Alembic reported no schema drift. The backend suite independently covers this on an isolated schema. Database checks verify one active cart and the composite restaurant guard. |
+| Catalog discovery | Tests cover six cities, name and cuisine search, all four diets, multiple exclusions, price/budget/quantity, rating/spice/ETA, availability, same-dish intersection, closed menus, stable pagination, no results and unknown IDs. The real seed still contains 120 restaurants and 3,000 dishes. |
+| Availability and ETA | Tests cover actual IST clock conversion, explicit simulation, seeded closure, normal and overnight boundaries, Haversine rounding, lookup fallback, profile edits and parallel prep. The live D0001 example gave 11 minutes using exact coordinates and 37 minutes using the Bengaluru centroid. D0005 plus D0006 totaled 62,900 paise and showed 31 minutes using the exact coordinates. These are modeled estimates. |
+| Cart and guardrails | API and PostgreSQL tests cover the empty cart, add/set/remove/replace/clear, constraints and target quantities, trusted prices, budget boundaries, rejected client prices, diet and allergy incompatibility, narrowed or changed profile state, atomic rollback, concurrent first add and stale edits. An evaluator token could not access web commerce. |
+| Regression checks | 70 pytest tests passed on PostgreSQL, including all 42 from Phases 1 and 2. Ruff formatting and lint, strict mypy over 26 files and compilation passed. Frontend Biome checks, TypeScript and production build passed. |
+| Live HTTP | Uvicorn served all eight Commerce routes against the original seed. A 422 budget rejection left the exact prior cart and version in place. The local app used an explicit 20:00 IST simulation. |
+
+**Technical walkthrough**
+
+- Walk from `commerce_api.py` into `discovery.py`. One joined source row
+  represents one candidate dish. Text, city and restaurant filters narrow the
+  SQL query, then each dish is checked against the full policy. The catalog's
+  size allows grouping and deterministic paging without a search index or an
+  ETA-specific SQL implementation.
+- `commerce_policy.py` centralizes the source availability flag, IST hours,
+  diet and allergy checks and ETA. Haversine gives straight-line distance.
+  Delivery uses a city centroid only when matching profile coordinates are
+  unavailable, and a cart adds travel to the longest prep time.
+- Walk a cart add through `carts.py`. The authenticated owner UUID determines
+  the profile lock, and that lock serializes first-cart creation, edits and
+  profile updates. The cart version is checked after locking. PostgreSQL
+  keys pair each line with the same restaurant on both sides. The service
+  calculates the whole basket from catalog prices and rolls back on rejection.
+  Removing and reducing items stays available when new policies invalidate a cart.
+- The future MCP layer passes a verified owner and the same typed commands
+  directly to the discovery and cart services. It can translate commerce
+  errors without copying the policy or trusting caller-supplied prices.
+  Phase 4 still needs the budget-change approval record and the checkout,
+  confirmation and order lifecycle. No MCP integration, hosted CI run,
+  managed service or external deployment has been verified.
+
+Reproduction uses a disposable PostgreSQL instance, Alembic revision checks,
+the seed command, `TWIGGY_TEST_DATABASE_URL` for pytest and the PowerShell
+examples in [README.md](README.md#commerce-api). Verification used local ports
+55434 for PostgreSQL and 18003 for Uvicorn. Phase 4 requires separate approval.
