@@ -2,7 +2,7 @@
 
 Twiggy Genie is an AI food-ordering project for the India AI Open. A commerce backend serves a seeded restaurant catalog, carts and simulated orders. An authenticated remote MCP server exposes those operations to external assistants. Genie, the first-party web assistant, uses the same tools for natural-language discovery, cart revisions, checkout and order tracking.
 
-**Current status:** Phase 1 is complete and verified locally. FastAPI serves process and PostgreSQL health probes. Next.js serves a foundation page. The commerce, authentication and MCP examples below describe later phases.
+**Current status:** Phase 2 adds PostgreSQL migrations, catalog ingestion, account sessions, profile endpoints and evaluator token minting. The web UI remains a foundation page. Commerce and MCP tool examples describe later phases.
 
 - [Competition requirements](REQUIREMENTS.md)
 - [Architecture, API and MCP contracts](ARCHITECTURE.md)
@@ -27,12 +27,15 @@ python -m venv .venv
 npm.cmd --prefix frontend ci
 ```
 
-The root `.venv` holds the pinned uv tool, and uv creates `backend/.venv` for the application and test tools. Set `POSTGRES_PASSWORD` in `.env` to a private local value and update `DATABASE_URL` accordingly. The connection URL uses `postgresql+psycopg://USER:PASSWORD@127.0.0.1:5432/DATABASE`; URL-encode password characters that are reserved in URIs. Use a local PostgreSQL instance or start the loopback-only Compose database from the root.
+The root `.venv` holds the pinned uv tool, and uv creates `backend/.venv` for the application and test tools. Set `POSTGRES_PASSWORD` in `.env` to a private local value and update `DATABASE_URL` and `MIGRATION_DATABASE_URL` accordingly. The connection URL uses `postgresql+psycopg://USER:PASSWORD@127.0.0.1:5432/DATABASE`. URL-encode password characters reserved in URIs. Alembic falls back to `DATABASE_URL` if the migration URL is omitted. Generate a private `JWT_SECRET` with at least 32 random bytes using `python -c "import secrets; print(secrets.token_urlsafe(48))"` and keep it in `.env`. Reuse the existing database password when restarting an initialized Compose volume.
 
 If another project uses port 5432, set `POSTGRES_PORT=55432` and use that port in your database URL. If port 8000 or 3000 is in use, pass a free `--port` to Uvicorn or Next.js and open the corresponding address.
 
 ```powershell
 docker compose up -d --wait
+.\.venv\Scripts\uv.exe run --directory backend --locked alembic upgrade head
+.\.venv\Scripts\uv.exe run --directory backend --locked alembic check
+.\.venv\Scripts\uv.exe run --directory backend --locked python -m scripts.ingest_catalog
 .\.venv\Scripts\uv.exe run --directory backend --locked uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --reload
 ```
 
@@ -42,28 +45,56 @@ In another PowerShell window, from the repository root, start the frontend.
 npm.cmd --prefix frontend run dev -- --hostname 127.0.0.1
 ```
 
-Open [the frontend](http://127.0.0.1:3000). [Liveness](http://127.0.0.1:8000/health/live) returns 200 whenever the FastAPI process serves requests. [Readiness](http://127.0.0.1:8000/health/ready) returns 200 after a PostgreSQL query succeeds and 503 if the URL is absent or the database cannot be reached. [OpenAPI](http://127.0.0.1:8000/docs) lists the implemented probes. Stop dev servers with Ctrl+C and run `docker compose stop` to retain local database data.
+Open [the frontend](http://127.0.0.1:3000). [Liveness](http://127.0.0.1:8000/health/live) returns 200 whenever FastAPI serves requests. [Readiness](http://127.0.0.1:8000/health/ready) checks PostgreSQL connectivity. Use Alembic to verify schema state separately. [OpenAPI](http://127.0.0.1:8000/docs) lists the implemented routes. Stop dev servers with Ctrl+C and run `docker compose stop` to retain local database data.
 
 On Linux, use `python3.11 -m venv .venv`, substitute `./.venv/bin/python` and `./.venv/bin/uv` for the Windows paths, and use `npm` instead of `npm.cmd`.
 
-Database migrations and dataset ingestion start in Phase 2. Obtain the files from the organizer's [assignment](REQUIREMENTS.md) and extract them into `data/`. The seed includes 120 restaurants and 3,000 dishes across Bengaluru, Chennai, Delhi, Hyderabad, Mumbai and Pune. Import the JSON canonically and verify the CSV copies after normalization. The evaluator uses the original `data/intents.json`. Preserve the assigned IDs. The local data directory is Git-ignored pending redistribution permission.
+Obtain the files from the organizer's [assignment](REQUIREMENTS.md) and extract them into `data/` before running the importer. You can pass `--data-dir` for a different directory. The importer compares all 120 restaurants and 3,000 dishes to the typed CSV copies, validates IDs and relationships, and upserts both tables in one transaction. An inconsistent or malformed source aborts before writing. Unsafe dish labels that can be preserved are recorded as non-orderable with a reason. The report includes input checksums, source and database counts, and quarantines. The original intent file remains separate from the database seed. The local data directory is Git-ignored pending redistribution permission.
 
-Phase 1 uses `APP_ENV`, `DATABASE_URL` and the local Compose settings. The remaining entries document future phases. Next.js loads its own environment from `frontend/.env.local` when browser-to-backend calls are introduced; only public URLs belong in `NEXT_PUBLIC_*` variables.
+Auth and data management use the settings below. Browser integration, availability simulation and the model provider settings take effect in later phases.
 
 | Settings | Purpose |
 |---|---|
 | `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PORT`, `POSTGRES_PASSWORD` | Local Compose database credentials and loopback port. |
-| `APP_ENV`, `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `DATASET_DIR` | Environment, runtime and migration connections, and local source path. Resolve the dataset path from the process working directory. |
-| `JWT_SECRET`, `JWT_ISSUER`, `GENIE_PREVIEW_ENCRYPTION_KEY`, `WEB_ACCESS_TOKEN_TTL_SECONDS`, `EVAL_TOKEN_TTL_SECONDS`, `CONFIRMATION_TTL_SECONDS` | Token signing, encryption of transient Genie preview handles, and separate access/checkout lifetimes. |
+| `APP_ENV`, `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `DATASET_DIR` | Environment, runtime and migration connections, and data path. The configured relative path is relative to the repository root. A CLI `--data-dir` path uses the current directory. |
+| `JWT_SECRET`, `JWT_ISSUER`, `WEB_ACCESS_TOKEN_TTL_SECONDS`, `WEB_REFRESH_TTL_SECONDS`, `EVAL_TOKEN_TTL_SECONDS` | Private signing key, issuer and separate credential lifetimes. |
+| `AUTH_LIMIT_PER_IP_PER_MINUTE`, `AUTH_LIMIT_GLOBAL_PER_MINUTE` | PostgreSQL-backed signup/login/refresh/logout quotas per operation. Defaults are 20 per IP and 120 across all clients per minute. |
 | `EVAL_TOKEN_ENABLED`, `EVAL_TOKEN_LIMIT_PER_IP_PER_MINUTE`, `EVAL_TOKEN_LIMIT_GLOBAL_PER_MINUTE` | Enable public test mint in the judging environment and bound tenant creation. |
-| `ALLOWED_WEB_ORIGINS`, `ALLOWED_MCP_HOSTS`, `ALLOWED_MCP_ORIGINS`, `MCP_INTERNAL_URL`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_API_BASE_URL` | Browser and MCP endpoint configuration. Set exact production origins and accepted MCP hosts. |
+| `ALLOWED_WEB_ORIGINS`, `ALLOWED_MCP_HOSTS`, `ALLOWED_MCP_ORIGINS`, `MCP_INTERNAL_URL`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_API_BASE_URL` | Allowed auth request Origin values and future browser/MCP settings. Use exact origins and approved proxy settings when hosted. |
+| `GENIE_PREVIEW_ENCRYPTION_KEY`, `CONFIRMATION_TTL_SECONDS` | Planned preview credential and checkout expiry settings. |
 | `CATALOG_SERVICE_CLOCK`, `CATALOG_SIMULATED_LOCAL_TIME` | `live` defaults to actual Asia/Kolkata time. `simulation` requires an explicit local time. Both use the seeded open flag and opening hours, including overnight hours. |
 | `ORDER_SIMULATION_MODE`, `ORDER_ACCELERATED_STEP_SECONDS` | Separate settings for order-status progression. Accelerated mode shortens state transitions while delivery estimates still use prep and distance. |
 | `LLM_PROVIDER`, `GEMINI_MODEL`, `GEMINI_API_KEY` | Server-side provider configuration. Live runs use an authorized key and pin the model. |
 
+## Accounts and profiles
+
+| Method and path | Contract |
+|---|---|
+| POST /api/auth/signup | `{email,password}` → 201 with `{token}` and a refresh cookie. Passwords must have 12–128 characters. A duplicate normalized address returns 409. |
+| POST /api/auth/login | `{email,password}` → 200 with `{token}` and a refresh cookie. Invalid credentials return 401. |
+| POST /api/auth/refresh | Refresh cookie → 200 with a new web token and rotated cookie. Replayed or expired cookies return 401. |
+| POST /api/auth/logout | Refresh cookie → 204, clears the cookie and revokes its session, including existing web access tokens for that session. |
+| GET /api/auth/me | Web bearer → `{id,email}`. |
+| GET /api/profile | Web bearer → own address, city, lat, lng, diet, allergens, budget and revision. |
+| PATCH /api/profile | Web bearer and the writable profile fields → updated profile; budget is integer INR and coordinates require a pair and city. Supported allergy aliases normalize to the catalog labels; unknown terms return 422. |
+
+The cookie is HttpOnly and SameSite=Strict. Staging and production set Secure and require HTTPS. Keep the short-lived access token in memory and send it as `Authorization: Bearer <token>`. The database stores Argon2id password hashes and refresh digests. The JWT verifier checks issuer, signature, expiry, exact audience and explicit purpose. For web requests it also checks the bound session. Only the authenticated owner's profile is read or updated. A successful edit increments the profile revision if stored fields changed.
+
+For a local example, put your development email and a private throwaway password in `$twiggyEmail` and `$twiggyPassword`. Use the web session to retain the refresh cookie.
+
+```powershell
+$twiggyApiBaseUrl = 'http://127.0.0.1:8000'
+$twiggySignup = @{ email = $twiggyEmail; password = $twiggyPassword } | ConvertTo-Json
+$twiggyAccess = (Invoke-RestMethod -Method Post -Uri "$twiggyApiBaseUrl/api/auth/signup" `
+  -ContentType 'application/json' -Body $twiggySignup -SessionVariable twiggyWebSession).token
+$twiggyHeaders = @{ Authorization = "Bearer $twiggyAccess" }
+Invoke-RestMethod -Uri "$twiggyApiBaseUrl/api/profile" -Headers $twiggyHeaders
+Invoke-RestMethod -Method Post -Uri "$twiggyApiBaseUrl/api/auth/logout" -WebSession $twiggyWebSession
+```
+
 ## Evaluator token and MCP
 
-Once deployed, use the service base URL in place of the loopback address. In PowerShell, mint a fresh test user using the evaluator endpoint.
+Set `EVAL_TOKEN_ENABLED=true` and start the local backend. In PowerShell, mint a fresh test user using the evaluator endpoint.
 
 ```powershell
 $twiggyApiBaseUrl = 'http://localhost:8000'
@@ -78,7 +109,7 @@ $twiggyEvalToken = (Invoke-RestMethod -Method Post `
   -ContentType 'application/json' -Body $twiggyEvalProfile).token
 ```
 
-The response is `{"token":"<bearer>"}`. The endpoint accepts `veg`, `jain`, `eggetarian` and `nonveg`. Treat the token as a credential. Each successful mint creates a fresh profile and gives access to its MCP tenant. Signed-in users will be able to issue an external client token for their own account in settings.
+The response is `{"token":"<bearer>"}`. The endpoint accepts `veg`, `jain`, `eggetarian` and `nonveg`. Each success creates a fresh evaluator profile and issues a `twiggy:mcp` audience token for future MCP use. Web APIs reject it. Phase 2 verifies the token with the MCP-facing validator. Remote MCP interoperability is a Phase 5 gate.
 
 In MCP Inspector select **Streamable HTTP** and use `http://localhost:8000/mcp`, or the corresponding public HTTPS URL. In the server settings set the `Authorization` header to `Bearer <token>` using the test token above. Connect, then list tools. For a CLI discovery smoke check, replace `<pinned-version>` with the version verified in Phase 5. [Inspector connection settings](https://github.com/modelcontextprotocol/inspector/blob/main/docs/mcp-server-configuration.md) · [Inspector CLI guide](https://github.com/modelcontextprotocol/inspector/blob/main/clients/cli/README.md)
 
@@ -104,16 +135,17 @@ Preview before placement. A routine order at or below ₹2,000 and within the sa
 
 External clients are responsible for showing the user the snapshot and obtaining consent before presenting its single-use confirmation ID. For more than ₹2,000, show a separate high-value approval and call `acknowledge_high_value_order` before placement. Genie enforces both interactions through its authenticated conversation controller. A stale or expired preview requires a fresh one and new approval.
 
-Other REST routes include `GET /api/profile`, `GET /api/restaurants`, `GET /api/cart` and `GET /api/orders/{order_id}` using the web access bearer. For example, use `GET /api/restaurants?city=Bengaluru&max_price=500` with that bearer. The evaluation bearer is scoped to MCP.
+The commerce REST routes for restaurants, carts and orders are planned for later phases.
 
 ## Tests and evaluations
 
-Run the foundation checks from the repository root. For the real database test, set `TWIGGY_TEST_DATABASE_URL` to your local `DATABASE_URL` in the PowerShell session. The real database test skips when that variable is absent.
+Run the checks from the repository root. Set `TWIGGY_TEST_DATABASE_URL` to a disposable local PostgreSQL database whose role can create schemas. Integration tests create and remove their own isolated schemas. The PostgreSQL tests skip without that variable. The original-catalog integration test also needs the organizer files. A synthetic fixture covers migration and ingestion in CI.
 
 ```powershell
-.\.venv\Scripts\uv.exe run --directory backend --locked ruff format --check app tests
-.\.venv\Scripts\uv.exe run --directory backend --locked ruff check app tests
-.\.venv\Scripts\uv.exe run --directory backend --locked mypy app tests
+.\.venv\Scripts\uv.exe run --directory backend --locked ruff format --check app tests scripts migrations
+.\.venv\Scripts\uv.exe run --directory backend --locked ruff check app tests scripts migrations
+.\.venv\Scripts\uv.exe run --directory backend --locked mypy app tests scripts migrations
+.\.venv\Scripts\uv.exe run --directory backend --locked python -m compileall -q app tests scripts migrations
 .\.venv\Scripts\uv.exe run --directory backend --locked pytest
 npm.cmd --prefix frontend run format:check
 npm.cmd --prefix frontend run lint
@@ -128,7 +160,9 @@ The implementation plan includes pytest for deterministic rules and integration 
 | Planning and input validation | Typed CSV/JSON parity, unique IDs and parent relationships verified. All 40 intent records inspected. Two catalog mismatches documented. |
 | Foundation backend | Eight pytest checks passed against PostgreSQL 17.12, including the real readiness check. Ruff, mypy and Python bytecode compilation passed. Live Uvicorn health and OpenAPI requests returned 200. |
 | Foundation frontend | Clean locked install, Biome formatting and lint checks, TypeScript, and Next.js production build passed. Development and production HTTP smoke checks returned 200 for the home page. |
-| Commerce, auth and real MCP client tests | Planned for later phases. |
+| Phase 2 data | Alembic revision 0001 migrated an empty disposable database, downgraded and upgraded. Repeated seed produced 120 restaurants and 3,000 dishes, with zero invalid or quarantined rows. |
+| Phase 2 auth and regressions | 42 tests passed against PostgreSQL 17.12, including the eight foundation tests. Ruff, strict mypy and compilation passed. Live Uvicorn verified signup, login, profile editing, refresh, logout and evaluator minting with web-scope rejection. Frontend checks and production build passed. |
+| Commerce and real MCP client tests | Planned for later phases. |
 | Live task success, constraint violation count/rate, calls, latency, token usage and cost | Pending live evaluation. |
 | Evaluation failure, fix and measured rerun | Pending first real run. |
 

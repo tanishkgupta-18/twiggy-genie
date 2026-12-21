@@ -1,6 +1,6 @@
 # Twiggy Genie implementation plan
 
-**Status: Phase 1 foundation complete and verified locally.** Phase 2 awaits approval. Early external release gates require separate approval.
+**Status: Phase 2 database and authentication complete and verified locally.** Phase 3 awaits approval. External deployment and GitHub Actions verification require a separate release gate.
 
 ## Repository and data inspection
 
@@ -54,7 +54,7 @@ Case 1 also requests spicy food and ETA ≤30 minutes. With minimum spice 4, veg
 | Phase and progress | Work and dependencies | Acceptance gate |
 |---|---|---|
 | 1. Planning and foundation · locally complete | Applied approved revisions. Scaffolded FastAPI and Next.js, locked dependencies, configured local DB probes, test and lint tools, and CI. | Build/start, lint/types/format, HTTP and PostgreSQL checks passed locally. Early hosted backend verification is separately gated on deployment approval. |
-| 2. Database and auth · pending | Requires Phase 1. Alembic models, validated importer, accounts, login/refresh/logout, profiles and evaluator token mint. | Empty database migrates. A repeat import retains 120/3,000 source IDs and expected joins. All four evaluator diets mint correctly scoped tokens. Invalid/expired and cross-user access fail. |
+| 2. Database and auth · locally complete | Added Alembic revision 0001, transactional catalog import, accounts, sessions, profiles and evaluator minting. | Empty upgrade, downgrade/re-upgrade and schema check passed. Repeated import kept 120/3,000 source records. All four evaluator diets minted correctly scoped tokens. Token, identity, authorization and isolation tests passed. |
 | 3. Commerce · pending | Requires Phase 2. Search/menu, ETA, cart CRUD, price arithmetic and availability. | Same-dish filter intersections and sorting pass. ETA fixtures cover exact and fallback location. Real catalog prices drive all totals. Failed edit and replacement leave a valid cart. |
 | 4. Guardrails and orders · pending | Requires Phase 3. Enforce persisted constraints, durable confirmation, lifecycle, accelerated simulation and cancellation. | Allergy, diet, cap and ₹2,000 guards pass. Ten concurrent placements yield one order. Standard/accelerated schedules preserve the same ETA. Restart catch-up and cancellation races pass on PostgreSQL. |
 | 5. MCP · pending | Requires Phase 4. Pin official SDK and Inspector, mount /mcp, verify bearer input and structured errors. Gate public deployment on approval. | Inspector discovers eight exact tool names and documented optional tools. Eval bearer works directly. Real client completes an ordinary order using mandatory tools only. Advanced constraints and denial cases work. After approved deployment, repeat against public /mcp. |
@@ -110,7 +110,7 @@ Planning checks completed include full assignment and 40-intent inspection, exac
 
 | Component | Changes and purpose |
 |---|---|
-| Backend | `backend/app/config.py` defines typed settings, reads the repository's local `.env` and conceals the database URL in settings diagnostics. `database.py` creates a bounded, lazy SQLAlchemy pool and a small readiness query. `main.py` manages the engine lifespan and exposes liveness, readiness and OpenAPI. Liveness only depends on the running app. Readiness depends on a successful PostgreSQL query and returns a generic failure body. Phase 2 adds migration and data-model checks. |
+| Backend | `backend/app/config.py` defines typed settings, reads the repository's local `.env` and conceals the database URL in settings diagnostics. `database.py` creates a bounded, lazy SQLAlchemy pool and a small readiness query. `main.py` manages the engine lifespan and exposes liveness, readiness and OpenAPI. Liveness only depends on the running app. Readiness depends on a successful PostgreSQL query and returns a generic failure body. Phase 2 verifies migrations and data-model checks separately from connectivity. |
 | Backend toolchain | `backend/pyproject.toml` and `backend/uv.lock` pin FastAPI 0.168.4 and Uvicorn 0.58.0 for ASGI, Pydantic Settings 2.16.4 for env validation, SQLAlchemy 2.0.59 and psycopg 3.3.10 for PostgreSQL, pytest 9.2.0 and HTTPX2 2.18.1 for tests, and Ruff 0.17.8 plus mypy 2.5.0 for code checks. uv 0.14.0 manages the environment and lock. |
 | Frontend | `frontend/app/` defines a static App Router foundation page with semantic HTML and local CSS. The manifest and npm lock pin Next.js 16.5.3, React/React DOM 19.3.1, TypeScript 5.9.3 with Node/React types, and Biome 2.6.11 for formatting and Next/React-aware lint checks. Biome covers both style checks with one maintained dependency. Disable automatic frontend agent file generation and DevTools MCP so the repo's instructions and future backend MCP stay clear. Tailwind, component libraries and Playwright are reserved for the functional UI. [Next.js installation](https://nextjs.org/docs/app/getting-started/installation#set-up-linting) · [Next.js agent settings](https://nextjs.org/docs/app/guides/ai-agents) · [Development MCP config](https://nextjs.org/docs/app/guides/mcp) |
 | Local services and CI | `compose.yaml` pins the PostgreSQL 17 image by digest and binds the port to loopback. `.node-version` pins Node. `.github/workflows/ci.yml` defines Linux jobs for pinned installs, backend and PostgreSQL tests, and Next formatting, lint, type check and build. README gives PowerShell and Linux startup commands. CI execution requires an approved remote. |
@@ -155,3 +155,52 @@ Commands executed for verification included `python -m venv .venv`, `python -m p
 | Frontend clean install, quality checks and HTTP startup | Locked `npm ci` installed 33 packages on this Windows host. Biome format/lint and TypeScript passed. Next.js production build statically prerendered `/`. Both production and development servers returned 200 with the Twiggy Genie heading. The dev-only MCP endpoint returned 404 and startup generated no extra agent file. The lock includes Linux and Windows native dependencies. |
 | Source data and secret exclusion | Git ignore checks cover source data, local environment and venv files. The example configuration stays visible to Git. |
 | Early release | Ready for a separate approval after local checks. No external deployment, GitHub Actions run or managed service connectivity has been verified. |
+
+### Phase 2 completion record
+
+**Files added**
+
+```text
+backend/
+  alembic.ini
+  app/
+    account_schemas.py
+    accounts.py
+    catalog_types.py
+    models.py
+    rate_limits.py
+    security.py
+  migrations/
+    env.py
+    script.py.mako
+    versions/0001_initialize_accounts_and_catalog.py
+  scripts/
+    __init__.py
+    ingest_catalog.py
+  tests/
+    conftest.py
+    test_accounts.py
+    test_catalog.py
+```
+
+**Files updated** include `.env.example`, `.github/workflows/ci.yml`, `AGENTS.md`, `ARCHITECTURE.md`, `PLAN.md`, `README.md`, `backend/app/config.py`, `backend/app/main.py`, `backend/pyproject.toml` and `backend/uv.lock`. Phase 1 health tests, Compose, frontend source, original assignment and all six dataset files were preserved.
+
+| Acceptance item | Actual local evidence |
+|---|---|
+| PostgreSQL schema and Alembic | Revision `0001` on disposable PostgreSQL 17.12. Empty upgrade → head, downgrade → base, and upgrade → head succeeded. `alembic check` returned no new upgrade operations. The test suite repeated this in its own schema. |
+| Catalog | Full CLI import repeated and subsequently checked by the integration suite. Source and database counts matched at 120 restaurants and 3,000 dishes. Zero invalid or quarantined dishes; nine restaurants retained the source's closed flag. FK rejection, cross-format mismatch, malformed coordinates/hours/prices/prep, and synthetic quarantine cases passed. All supplied file hashes matched the original inspection. |
+| Accounts and scope | Live HTTP verified 201 signup, 200 login/me/profile/refresh, 204 logout, 401 for the revoked session and for evaluator web access, and 200 for the exact evaluator mint response. |
+| Security and isolation | Integration tests verify Argon2id hashes and digest-only refresh storage, rotated/expired cookies, signature, expiry, issuer, purpose and audience validation, profile isolation and revisions, four evaluator diets, fresh users, unknown allergy refusal, and both evaluator quota scopes. A forged forwarded header does not bypass the local per-client limit. |
+| Regression and code checks | 42 backend tests passed on PostgreSQL, including all eight Phase 1 checks. Ruff formatting/lint, strict mypy across 18 source files and Python compilation passed. Frontend Biome, TypeScript and production build passed. |
+| External verification | GitHub Actions, managed database and hosting remain unverified. MCP interoperability awaits Phase 5. No commerce routes, MCP server or agent workflow started in this phase. |
+
+**Walkthrough notes**
+
+- The versioned schema uses one profile per user and many web sessions per web user. A dish belongs to one restaurant, with indexed IDs and query fields. PostgreSQL enforces ranges, foreign keys, dietary categories and compatible orderable metadata; the importer preserves and quarantines rows when allergy/diet labels conflict.
+- The importer validates JSON against CSV by stable ID before opening a write transaction, converts prices to paise, and upserts by primary key. Its report hashes the bytes it validates. Opening times preserve overnight order, for example a close of 02:00 after an 18:00 opening, for the Phase 3 availability policy.
+- Signup writes account, profile and first session together. Login verifies Argon2id without returning hashes. Web requests authenticate a short-lived JWT and look up the session for ownership, expiry and revocation. Refresh rotates the cookie digest under a row lock; logout revokes its corresponding access tokens. The current scheme rejects old refresh tokens and retains the replacement session. It does not yet maintain a token-family replay history.
+- Evaluator minting validates an explicit profile and commits a new evaluator account with no web credentials. Its token has the MCP audience and evaluator purpose. The shared verifier validates it independently of the future MCP transport. Fixed-window quotas count both route-wide and per-client requests using PostgreSQL.
+
+Before any public evaluator release, verify proxy address trust, HTTPS cookie behavior and database capacity. Decide retention for expired sessions and isolated evaluator users; Phase 2 has no background account-pruning job.
+
+Verification used a separate disposable database on port 55433 and a loopback Uvicorn server on port 18002. Setup, migration, seed and PowerShell account examples are in [README.md](README.md). Local verification is complete. To reproduce it, set private local database settings and signing key, migrate and seed, then run the documented checks. For a local evaluator test, explicitly enable the mint endpoint. Approve Phase 3 separately before commerce implementation.

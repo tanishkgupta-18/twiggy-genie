@@ -43,6 +43,15 @@ Proposed repository layout uses `backend/app/{api,core,models,schemas,services,m
 
 ## Data and concurrency
 
+Phase 2 implements `users`, `profiles`, `web_sessions`, `rate_limit_windows`,
+`restaurants` and `dishes` in Alembic revision `0001`. The remaining entities
+in the diagram describe later phases. Entity relationships use UUID owners and
+source-string restaurant/dish IDs. PostgreSQL stores monetary amounts as bigint
+paise, profile diet as a checked string mapped to a Python enum, and auth
+timestamps as timezone-aware timestamps. Source availability and parsed local
+opening boundaries remain independent. The rate table uses a route, hashed client
+bucket and UTC minute as its composite key, with a window index for cleanup.
+
 ```mermaid
 erDiagram
     USER ||--|| PROFILE : has
@@ -87,7 +96,7 @@ sequenceDiagram
     W->>N: Register or log in
     N->>A: Submit credentials
     A->>D: Create user and session or load hash
-    A-->>N: Short-lived access JWT and refresh credential
+    A-->>N: Short-lived access JWT and HttpOnly Set-Cookie
     N-->>W: HttpOnly refresh cookie and access JWT
     W->>A: Bearer-authenticated profile or chat
     A->>D: Verify subject and web session state
@@ -97,6 +106,26 @@ sequenceDiagram
 ```
 
 Use Argon2id and generic login failure messages. Signed JWTs have validated issuer, audience, algorithm, subject, expiry and scoped purpose. Web and external MCP tokens have different audiences. Store the browser access token in memory and use a Next.js auth route with a secure HttpOnly, SameSite cookie for the rotating refresh credential. Validate browser Origin on cookie-bearing actions; direct REST and SSE use a short-lived bearer and exact CORS origins. The authenticated Genie service issues a short-lived MCP-scoped capability tied to the authenticated web session, with an internal channel claim. The public token endpoint issues an external MCP token and can never mint the internal Genie claim. App tokens and capability material never enter model or trace payloads. Validate web session state for internal calls and use least-privilege database roles. [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) · [JWT best practices](https://www.rfc-editor.org/rfc/rfc8725)
+
+Phase 2 returns refresh credentials only via a path-scoped HttpOnly, SameSite=Strict
+cookie, with Secure enabled in staging and production. The future Next.js auth
+route will proxy this flow. The server stores a digest of each high-entropy refresh
+credential and uses a PostgreSQL row lock when rotating it. A consumed cookie fails
+on replay. The replacement keeps the original absolute session expiry. Web bearer
+checks include the stored session owner, expiry and revocation, so logout also
+invalidates existing web access tokens tied to that session. Evaluator users have
+no login credentials, web session or refresh path. JWTs use a pinned HS256
+algorithm, strict single-audience validation, the configured issuer, and an
+explicit purpose. The validator also checks the persisted user kind. The evaluator
+mint is disabled unless explicitly enabled. Phase 2 verifies the future MCP
+credential at the shared validator boundary.
+
+The account handlers use PostgreSQL fixed-minute counters for per-IP and global
+quotas. They use the connection's client address and do not parse forwarded
+headers themselves. Configure trusted proxy addresses at the server boundary
+before hosting. Limit expensive Argon2id work to two concurrent operations per
+worker. Return generic credential/database/validation failures and send
+`Cache-Control: no-store` on account and evaluator responses.
 
 Preserve public `POST /api/eval/token` semantics. Allocate a fresh isolated user per successful request, deny access to web/admin functions, and use configurable TTL, IP and global quotas against a shared rate-limit store (Postgres counters initially). Use a release setting so only approved environments expose it. Return 429 and Retry-After for sustained overage. Avoid a credential gate or undocumented evaluator header. Apply per-route body, quantity, pagination and execution limits, user quotas for model calls, and trusted proxy configuration. Redact secrets, addresses, tokens, raw prompts and approval handles in logs. Keep a bounded retention policy for transient evaluator accounts and rate records, protecting recent runs and order foreign keys.
 
@@ -118,10 +147,11 @@ REST JSON endpoints use `/api` and bearer auth except signup, login, session ref
 
 | Verb and path | Request → response |
 |---|---|
-| POST /api/auth/signup, /api/auth/login | Email/password → issued web session. Signup may create an incomplete profile for onboarding. |
-| POST /api/auth/refresh, /api/auth/logout | First-party auth route has refresh credential → rotate and issue session, or revoke. |
+| POST /api/auth/signup, /api/auth/login | Email/password → JSON `{token}` plus the HttpOnly refresh cookie. Signup creates an empty profile. |
+| POST /api/auth/refresh, /api/auth/logout | Cookie → rotate and return `{token}`, or revoke and clear with 204. |
+| GET /api/auth/me | Web bearer → authenticated user's `id` and `email`. |
 | POST /api/auth/mcp-token | Signed-in user explicitly requests an external client token in settings → short-lived external MCP bearer bound to the issuing web session. This route is outside the agent tool allowlist. |
-| GET, PATCH /api/profile | Authenticated profile; form for address, optional coordinates, city, diet, allergens and default budget. PATCH returns updated revision. |
+| GET, PATCH /api/profile | Own profile by web bearer. Patch fields are `address, city, lat, lng, diet, allergens, budget`; budget is integer rupees. Returns those fields plus `revision`, incremented only after a persisted change; no caller-specified owner. |
 | POST /api/eval/token | Required body `{diet,allergens,city,budget}` using integer rupees, accepts all four diets → exactly `{token}`. |
 | GET /api/restaurants, /api/restaurants/{restaurant_id}/menu | Search filters or menu input below → paged matching restaurants and eligible menu items. |
 | GET /api/cart, POST /api/cart/items | Current cart → cart or null; add `{dish_id,quantity,expected_version?}` → updated cart. |

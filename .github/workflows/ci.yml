@@ -23,9 +23,10 @@ jobs:
       - name: Check formatting, lint and types
         working-directory: backend
         run: |
-          uv run --locked ruff format --check app tests
-          uv run --locked ruff check app tests
-          uv run --locked mypy app tests
+          uv run --locked ruff format --check app tests scripts migrations
+          uv run --locked ruff check app tests scripts migrations
+          uv run --locked mypy app tests scripts migrations
+          uv run --locked python -m compileall -q app tests scripts migrations
       - name: Test against PostgreSQL
         run: |
           export POSTGRES_PASSWORD="$(openssl rand -hex 24)"

@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -22,8 +22,21 @@ class Settings(BaseSettings):
 
     app_env: Literal["development", "test", "staging", "production"] = "development"
     database_url: SecretStr | None = None
+    migration_database_url: SecretStr | None = None
+    dataset_dir: Path = REPOSITORY_ROOT / "data"
+    jwt_secret: SecretStr | None = None
+    jwt_issuer: str = Field(default="urn:twiggy:local", min_length=1, max_length=128)
+    web_access_token_ttl_seconds: int = Field(default=900, gt=0, le=3600)
+    web_refresh_ttl_seconds: int = Field(default=604800, gt=0, le=2592000)
+    eval_token_ttl_seconds: int = Field(default=3600, gt=0, le=86400)
+    eval_token_enabled: bool = False
+    eval_token_limit_per_ip_per_minute: int = Field(default=30, gt=0)
+    eval_token_limit_global_per_minute: int = Field(default=180, gt=0)
+    auth_limit_per_ip_per_minute: int = Field(default=20, gt=0)
+    auth_limit_global_per_minute: int = Field(default=120, gt=0)
+    allowed_web_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
-    @field_validator("database_url")
+    @field_validator("database_url", "migration_database_url")
     @classmethod
     def check_database_url(cls, value: SecretStr | None) -> SecretStr | None:
         if value is None:
@@ -34,4 +47,13 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must be a valid PostgreSQL connection URL") from None
         if url.drivername != "postgresql+psycopg" or not url.database:
             raise ValueError("DATABASE_URL must use postgresql+psycopg and specify a database")
+        return value
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def check_jwt_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            secret = value.get_secret_value()
+            if len(secret.encode("utf-8")) < 32 or secret.startswith("replace_with_"):
+                raise ValueError("JWT_SECRET must be a private random key of at least 32 bytes")
         return value
