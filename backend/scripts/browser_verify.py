@@ -19,6 +19,7 @@ def scripted() -> ScriptedProvider:
             ),
             "Make it two.": Intent(kind=IntentKind.QUANTITY, quantity=2),
             "Make it seven.": Intent(kind=IntentKind.QUANTITY, quantity=7),
+            "Suggest a sweet dish.": Intent(kind=IntentKind.DISCOVER, preferences=["sweet"]),
         }
     )
 

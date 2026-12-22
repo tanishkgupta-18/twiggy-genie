@@ -9,7 +9,15 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.account_schemas import AllergenList, RequestModel
 from app.catalog_types import MAX_BUDGET_RUPEES, Diet
-from app.commerce_schemas import CartSummary, DishId, DishSummary, Quantity
+from app.commerce_schemas import (
+    CartSummary,
+    Cuisine,
+    DishId,
+    DishSearchTerm,
+    DishSummary,
+    Quantity,
+    SearchRanking,
+)
 from app.order_schemas import OrderResponse
 
 
@@ -31,6 +39,20 @@ class IntentKind(StrEnum):
     GENERAL = "general"
 
 
+FoodPreference = Literal[
+    "sweet",
+    "tangy",
+    "chatpata",
+    "light",
+    "filling",
+    "crispy",
+    "comfort",
+    "healthy",
+    "snack",
+]
+Meal = Literal["breakfast", "lunch", "dinner", "snack"]
+
+
 class Intent(RequestModel):
     kind: IntentKind
     city: str | None = Field(default=None, max_length=32)
@@ -50,6 +72,13 @@ class Intent(RequestModel):
     delegated: bool = False
     checkout_after_add: bool = False
     order_id: UUID | None = None
+    preferences: list[FoodPreference] = Field(default_factory=list, max_length=5)
+    meal: Meal | None = None
+    search_terms: list[DishSearchTerm] = Field(default_factory=list, max_length=8)
+    cuisines: list[Cuisine] = Field(default_factory=list, max_length=6)
+    ranking: SearchRanking = "relevance"
+    follows_context: bool = False
+    clarification_needed: bool = False
 
 
 class HardLimits(BaseModel):
@@ -64,12 +93,40 @@ class HardLimits(BaseModel):
 class Recommendation(BaseModel):
     restaurant: str
     dish: DishSummary
+    reason: str | None = None
+
+
+class RelevanceSelection(RequestModel):
+    dish_id: DishId
+    reason: Literal[
+        "dessert",
+        "breakfast_style",
+        "tangy_style",
+        "snack_style",
+        "light_style",
+        "filling_style",
+        "crispy_style",
+        "comfort_style",
+        "catalog_match",
+    ]
+
+
+class RelevanceResult(RequestModel):
+    items: list[RelevanceSelection] = Field(max_length=5)
+
+
+class SearchEvidence(BaseModel):
+    arguments: list[dict[str, object]] = Field(default_factory=list)
+    candidates: list[str] = Field(default_factory=list)
+    selected: list[str] = Field(default_factory=list)
+    reranked: bool = False
 
 
 class PendingStage(StrEnum):
     APPROVE = "approve"
     HIGH_VALUE = "high_value"
     BUDGET = "budget"
+    SWITCH = "switch_restaurant"
 
 
 class PendingAction(BaseModel):
@@ -79,6 +136,9 @@ class PendingAction(BaseModel):
     total_paise: int
     expires_at: datetime
     requires_extra_confirmation: bool = False
+    switch_candidate: Recommendation | None = None
+    switch_quantity: Quantity | None = None
+    switch_limits: HardLimits | None = None
 
 
 class ConversationState(BaseModel):
@@ -93,6 +153,9 @@ class ConversationState(BaseModel):
     clarification_intent: Intent | None = None
     pending: PendingAction | None = None
     error_code: str | None = None
+    discovery_limits: HardLimits | None = None
+    discovery_restaurant: str | None = None
+    search: SearchEvidence | None = None
 
 
 class TurnRequest(RequestModel):
@@ -103,7 +166,9 @@ class TurnRequest(RequestModel):
 
 
 class CartControl(RequestModel):
-    operation: Literal["add", "quantity", "remove", "clear", "review", "budget"]
+    operation: Literal[
+        "add", "quantity", "remove", "clear", "review", "budget", "switch_restaurant"
+    ]
     expected_cart_version: int = Field(strict=True, ge=0)
     dish_id: DishId | None = None
     quantity: Quantity | None = None
@@ -111,7 +176,9 @@ class CartControl(RequestModel):
 
     @model_validator(mode="after")
     def validate_arguments(self) -> "CartControl":
-        if (self.dish_id is not None) != (self.operation in {"add", "quantity", "remove"}):
+        if (self.dish_id is not None) != (
+            self.operation in {"add", "quantity", "remove", "switch_restaurant"}
+        ):
             raise ValueError("This operation has different dish requirements")
         if (self.quantity is not None) != (self.operation == "quantity"):
             raise ValueError("Only quantity changes require a quantity")
@@ -137,6 +204,7 @@ class ActionRequest(RequestModel):
 class Message(BaseModel):
     role: Literal["user", "assistant"]
     text: str
+    artifacts: "MessageArtifacts | None" = None
 
 
 class ConversationSummary(BaseModel):
@@ -203,6 +271,13 @@ class ApprovalPrompt(BaseModel):
 class OrderUpdated(BaseModel):
     type: Literal["order_updated"] = "order_updated"
     order: OrderResponse
+
+
+class MessageArtifacts(BaseModel):
+    recommendations: list[Recommendation] = Field(default_factory=list)
+    activity: list[ToolActivity] = Field(default_factory=list)
+    cart_snapshot: CartUpdated | None = None
+    order_snapshot: OrderUpdated | None = None
 
 
 class TurnError(BaseModel):

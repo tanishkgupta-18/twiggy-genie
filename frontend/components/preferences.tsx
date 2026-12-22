@@ -7,11 +7,13 @@ import { errorText, jsonBody } from "../lib/http";
 import { allergens, cities, diets, label, type Profile } from "../lib/types";
 import { useSession } from "./auth";
 import { PageShell } from "./page-shell";
+import { useToast } from "./toasts";
 import { ErrorNotice } from "./ui";
 
 export function Preferences({ onboarding = false }: { onboarding?: boolean }) {
   const { get } = useSession();
   const router = useRouter();
+  const notify = useToast();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -58,9 +60,11 @@ export function Preferences({ onboarding = false }: { onboarding?: boolean }) {
       );
       setProfile(updated);
       setSaved(true);
+      notify("Preferences saved.");
       if (onboarding) router.replace("/genie");
     } catch (reason) {
       setError(errorText(reason));
+      notify(errorText(reason), true);
     } finally {
       setBusy(false);
     }
@@ -116,7 +120,7 @@ export function Preferences({ onboarding = false }: { onboarding?: boolean }) {
                   </select>
                 </label>
                 <label>
-                  Default budget (₹)
+                  Default per-order budget (₹)
                   <input
                     name="budget"
                     type="number"

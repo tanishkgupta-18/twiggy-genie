@@ -22,19 +22,22 @@ from app.commerce_schemas import (
     ActiveCart,
     AddItem,
     CartSummary,
+    CartView,
     CommerceErrorDetail,
     ConstraintPatch,
     DishId,
+    DishSearchFilters,
+    DishSearchResult,
     MenuFilters,
     MenuResult,
     ReplaceItem,
-    RestaurantSummary,
+    RestaurantReplacement,
     SearchFilters,
     SearchResult,
     SetQuantity,
 )
 from app.config import Settings
-from app.discovery import get_menu, search_restaurants
+from app.discovery import get_menu, search_dishes, search_restaurants
 from app.models import Restaurant
 from app.order_lifecycle import OrderService
 from app.order_models import CheckoutChannel
@@ -94,12 +97,12 @@ class BudgetArguments(Acknowledgement):
     new_max_total_paise: int = Field(strict=True, ge=1, le=MAX_BUDGET_RUPEES * 100)
 
 
+class RestaurantReplacementArguments(RestaurantReplacement, Acknowledgement):
+    expected_version: Revision
+
+
 class HighValueArguments(Placement, Acknowledgement):
     pass
-
-
-class CartView(ActiveCart):
-    restaurant: RestaurantSummary | None
 
 
 class AcknowledgedResult(BaseModel):
@@ -300,6 +303,17 @@ TOOLS = {
     item.schema.name: item
     for item in (
         register(
+            "search_dishes",
+            "Find eligible dishes with up to eight alternative names and optional cuisine signals. "
+            "Reads the current profile and active cart constraints. Supports exact, normalized, "
+            "and fuzzy name matching for discovery only. Returns stable IDs and catalog fields. "
+            "Money is in paise for max_total_paise; max_price and budget are rupees.",
+            DishSearchFilters,
+            TypeAdapter(ToolSuccess[DishSearchResult] | ToolFailure),
+            lambda s, a: search_dishes(s.db, s.owner, a, s.delivery()),
+            read_only=True,
+        ),
+        register(
             "search_restaurants",
             "Find eligible restaurants and dishes. All filters are optional and read-only. Diets: "
             "veg, jain, eggetarian, nonveg. Exclude allergens by catalog label or alias. "
@@ -410,6 +424,16 @@ TOOLS = {
             ReplaceArguments,
             TypeAdapter(ToolSuccess[CartSummary] | ToolFailure),
             lambda s, a: s.carts().replace(a),
+            destructive=True,
+        ),
+        register(
+            "replace_cart_restaurant",
+            "Replace all items with a dish from another restaurant only after explicit user "
+            "confirmation. Requires acknowledged=true and the current cart version. Keeps hard "
+            "constraints and preserves the original cart if the new dish is rejected.",
+            RestaurantReplacementArguments,
+            TypeAdapter(ToolSuccess[CartSummary] | ToolFailure),
+            lambda s, a: s.carts().replace_restaurant(a),
             destructive=True,
         ),
         register(

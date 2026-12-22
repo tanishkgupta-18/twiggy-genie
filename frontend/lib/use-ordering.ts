@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "../components/auth";
+import { useToast } from "../components/toasts";
 import { ApiError, errorText, jsonBody } from "./http";
 import { readEvents } from "./sse";
 import type {
@@ -19,9 +20,21 @@ import type {
 } from "./types";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const mutationMessages: Record<string, string> = {
+  "Add dish": "Dish added to your cart.",
+  "Update quantity": "Quantity updated.",
+  "Remove dish": "Dish removed from your cart.",
+  "Replace dish": "Dish replaced.",
+  "Replace cart restaurant": "Cart replaced.",
+  "Clear cart": "Cart cleared.",
+  "Apply approved cart budget": "Order budget updated.",
+  "Place approved order": "Order placed.",
+  "Cancel order": "Order cancelled.",
+};
 
 export function useOrdering(initial: string | null = null, keepUrl = false) {
   const { get, request } = useSession();
+  const notify = useToast();
   const active = useRef<Conversation | null>(null);
   const work = useRef<AbortController | null>(null);
   const selected = useRef<AbortController | null>(null);
@@ -60,7 +73,10 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
       remember({ id: info.id, revision: info.revision, updated_at: info.updated_at }, url);
       setMessages(info.messages);
       setPending(info.state.pending);
-      setRecommendations(info.state.recommendations);
+      setRecommendations([]);
+      setActivity([]);
+      setStreamText("");
+      setOrder(null);
     },
     [remember],
   );
@@ -192,6 +208,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
     setActivity([]);
     setStreamText("");
     let displayedError = false;
+    let feedback: string | undefined;
     let cid: string | null = null;
     try {
       const convo = active.current ?? (await create(signal));
@@ -214,8 +231,8 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
               turn_id: id,
               expected_revision,
               cart_control: {
-                ...command.control,
                 expected_cart_version: cart?.version ?? 0,
+                ...command.control,
               },
             };
       if ("text" in command) setMessages((rows) => [...rows, { role: "user", text: command.text }]);
@@ -233,6 +250,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
             setPhase(event.operation);
             break;
           case "tool_finished":
+            if (event.status === "ok") feedback = mutationMessages[event.operation] ?? feedback;
             setActivity((rows) => {
               const index = rows.findLastIndex(
                 (row) => row.operation === event.operation && row.status === "running",
@@ -241,7 +259,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
                 ? [...rows, event]
                 : rows.map((row, position) => (position === index ? event : row));
             });
-            setPhase("Genie is working…");
+            setPhase("Preparing your response…");
             break;
           case "message_delta":
             setStreamText((previous) => previous + event.text);
@@ -262,6 +280,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
           case "turn_error":
             displayedError = true;
             setError(event.message);
+            feedback = event.message;
             break;
           case "turn_finished":
             finished = true;
@@ -284,10 +303,12 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
       }
       await reconcile(convo.id, signal);
       setHistory(await get<Conversation[]>("conversations", { signal }));
+      if (feedback && !signal.aborted) notify(feedback, displayedError);
       return !displayedError;
     } catch (cause) {
       if (!signal.aborted) {
         setError(errorText(cause));
+        notify(errorText(cause), true);
         if (cid) await reconcile(cid, signal).catch(() => undefined);
       }
       return false;

@@ -67,10 +67,11 @@ export type Cart = {
 };
 export type CartControl =
   | { operation: "add" | "remove"; dish_id: string }
+  | { operation: "switch_restaurant"; dish_id: string; expected_cart_version: number }
   | { operation: "quantity"; dish_id: string; quantity: number }
   | { operation: "clear" | "review" }
   | { operation: "budget"; new_limit_paise: number };
-export type Stage = "approve" | "high_value" | "budget";
+export type Stage = "approve" | "high_value" | "budget" | "switch_restaurant";
 export type Pending = {
   reference: string;
   stage: Stage;
@@ -78,8 +79,10 @@ export type Pending = {
   total_paise: number;
   expires_at: string;
   requires_extra_confirmation: boolean;
+  switch_candidate?: Recommendation | null;
+  switch_quantity?: number | null;
 };
-export type Recommendation = { restaurant: string; dish: Dish };
+export type Recommendation = { restaurant: string; dish: Dish; reason?: string | null };
 export type OrderStatus =
   "PLACED" | "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED";
 export type Order = {
@@ -106,7 +109,16 @@ export type Order = {
 };
 export type Orders = { orders: Order[]; next_offset: number | null };
 export type Conversation = { id: string; revision: number; updated_at: string };
-export type Message = { role: "user" | "assistant"; text: string };
+export type Message = {
+  role: "user" | "assistant";
+  text: string;
+  artifacts?: {
+    recommendations: Recommendation[];
+    activity: Activity[];
+    cart_snapshot: { cart: Cart | null } | null;
+    order_snapshot: { order: Order } | null;
+  } | null;
+};
 export type ConversationDetail = Conversation & {
   messages: Message[];
   active_turn_id: string | null;

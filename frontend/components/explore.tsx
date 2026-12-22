@@ -4,9 +4,10 @@ import { Compass, Search as SearchIcon, Utensils } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorText } from "../lib/http";
-import { diets, type Match, type Menu, type Search } from "../lib/types";
+import { type CartControl, diets, type Match, type Menu, type Search } from "../lib/types";
 import { useOrdering } from "../lib/use-ordering";
 import { useSession } from "./auth";
+import { useCartSwitch } from "./cart-switch";
 import { DishCard, RestaurantInfo } from "./catalog";
 import { PageShell } from "./page-shell";
 import { Empty, ErrorNotice, Modal } from "./ui";
@@ -118,10 +119,11 @@ export function Explore() {
     }
   }
 
-  function add(id: string) {
+  function submit(command: CartControl) {
     setChanged(false);
-    void ordering.submit({ control: { operation: "add", dish_id: id } }).then(setChanged);
+    void ordering.submit({ control: command }).then(setChanged);
   }
+  const cartSwitch = useCartSwitch(ordering.cart, submit);
   const frozen = ordering.busy || ordering.loading;
   return (
     <PageShell>
@@ -195,7 +197,7 @@ export function Explore() {
       <ErrorNotice>{error || ordering.error}</ErrorNotice>
       {changed && (
         <p role="status" className="notice success">
-          Dish added.{" "}
+          Cart updated.{" "}
           <Link
             href={
               ordering.conversation ? `/genie?conversation=${ordering.conversation.id}` : "/genie"
@@ -230,7 +232,7 @@ export function Explore() {
                   key={dish.id}
                   dish={dish}
                   restaurant={item.name}
-                  add={add}
+                  add={() => cartSwitch.add({ restaurant: item.name, dish })}
                   disabled={!item.is_open || frozen}
                 />
               ))}
@@ -257,7 +259,7 @@ export function Explore() {
           <ErrorNotice>{menuError || ordering.error}</ErrorNotice>
           {changed && (
             <p role="status" className="notice success">
-              Dish added to your cart.
+              Cart updated.
             </p>
           )}
           {!menu && !menuError && <p role="status">Loading menu…</p>}
@@ -271,7 +273,7 @@ export function Explore() {
                     key={dish.id}
                     dish={dish}
                     restaurant={menu.restaurant.name}
-                    add={add}
+                    add={() => cartSwitch.add({ restaurant: menu.restaurant.name, dish })}
                     disabled={!menu.restaurant.is_open || frozen}
                   />
                 ))}
@@ -289,6 +291,7 @@ export function Explore() {
           )}
         </Modal>
       )}
+      {cartSwitch.dialog}
     </PageShell>
   );
 }

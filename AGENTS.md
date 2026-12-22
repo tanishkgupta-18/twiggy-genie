@@ -3,7 +3,7 @@
 ## Scope and workflow
 
 - The project delivers a Commerce API, an authenticated remote MCP server, and Genie, a web agent that orders through the same MCP tools as external clients. The competition brief in [REQUIREMENTS.md](REQUIREMENTS.md) and the supplied dataset define the contracts. See [ARCHITECTURE.md](ARCHITECTURE.md) and [PLAN.md](PLAN.md) for proposed policies and phase acceptance.
-- Phase 7 adds the integrated frontend. Obtain approval before starting Phase 8. Complete only the current authorized phase, run its acceptance checks, and update PLAN.md and relevant docs. Obtain separate approval before any external deployment.
+- Phase 7.1 addresses local manual testing of the integrated frontend and Genie. Obtain approval before starting Phase 8. Complete only the current authorized phase, run its acceptance checks, and update PLAN.md and relevant docs. Obtain separate approval before any external deployment.
 - Inspect the working tree before editing. Preserve supplied IDs, source data, and user changes. Obtain approval for destructive actions, credentials, external integrations, publishing, and deployment. Keep the public repository free of bundled dataset files until redistribution rights are confirmed.
 
 ## Architecture and coding

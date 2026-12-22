@@ -17,13 +17,18 @@ from app.genie_schemas import (
     ActionRequest,
     CartControl,
     CartTurnRequest,
+    CartUpdated,
     ConversationDetail,
     ConversationState,
     ConversationSummary,
     Finished,
     Message,
+    MessageArtifacts,
     MessageDelta,
+    OrderUpdated,
+    Recommendations,
     Started,
+    ToolActivity,
     TurnError,
     TurnEvent,
     TurnRequest,
@@ -109,6 +114,27 @@ class GenieStore:
                     .limit(24)
                 )
             )
+            revisions = {item.revision for item in messages if item.role == "assistant"}
+            artifacts: dict[int, MessageArtifacts] = {}
+            revision = ConversationTurn.events[-1]["revision"].as_integer()
+            if revisions:
+                for number, events in db.execute(
+                    select(revision, ConversationTurn.events).where(
+                        ConversationTurn.conversation_id == cid, revision.in_(revisions)
+                    )
+                ):
+                    result = MessageArtifacts()
+                    for event in events:
+                        kind = event.get("type")
+                        if kind == "recommendations":
+                            result.recommendations = Recommendations.model_validate(event).items
+                        elif kind == "tool_finished":
+                            result.activity.append(ToolActivity.model_validate(event))
+                        elif kind == "cart_updated":
+                            result.cart_snapshot = CartUpdated.model_validate(event)
+                        elif kind == "order_updated":
+                            result.order_snapshot = OrderUpdated.model_validate(event)
+                    artifacts[number] = result
             return ConversationDetail(
                 id=row.id,
                 revision=row.revision,
@@ -116,7 +142,13 @@ class GenieStore:
                 state=ConversationState.model_validate(row.state),
                 active_turn_id=row.active_turn_id,
                 messages=[
-                    Message(role=cast(Literal["user", "assistant"], item.role), text=item.body)
+                    Message(
+                        role=cast(Literal["user", "assistant"], item.role),
+                        text=item.body,
+                        artifacts=artifacts.get(item.revision)
+                        if item.role == "assistant"
+                        else None,
+                    )
                     for item in reversed(messages)
                 ],
             )
@@ -192,6 +224,7 @@ class GenieStore:
                     "clear": "Clear the cart.",
                     "review": "Review my order.",
                     "budget": "Review a new cart spending limit.",
+                    "switch_restaurant": "Replace the cart with the selected restaurant and dish.",
                 }[command.cart_control.operation]
             else:
                 text = safe_message(command.text).strip()

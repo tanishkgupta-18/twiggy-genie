@@ -99,6 +99,42 @@ class RestaurantSummary(BaseModel):
     open_hours: str
 
 
+Cuisine = Literal[
+    "Biryani",
+    "Chinese",
+    "Desserts",
+    "Healthy",
+    "North Indian",
+    "Seafood",
+    "South Indian",
+    "Street Food",
+]
+DishSearchTerm = Annotated[str, Field(min_length=1, max_length=80)]
+SearchRanking = Literal["relevance", "price", "rating", "eta"]
+
+
+class DishSearchFilters(SearchFilters):
+    queries: list[DishSearchTerm] = Field(default_factory=list, max_length=8)
+    cuisines: list[Cuisine] = Field(default_factory=list, max_length=6)
+    restaurant_id: str | None = Field(default=None, pattern=r"^R[0-9]{3}$")
+    max_total_paise: int | None = Field(default=None, ge=0, le=MAX_BUDGET_RUPEES * 100)
+    ranking: SearchRanking = "relevance"
+    distinct_names: bool = False
+    limit: int = Field(default=12, ge=1, le=20)
+
+
+class DishMatch(BaseModel):
+    dish: DishSummary
+    restaurant: RestaurantSummary
+    match: Literal["exact", "text", "fuzzy", "cuisine", "browse"]
+
+
+class DishSearchResult(BaseModel):
+    matches: list[DishMatch]
+    next_cursor: str | None
+    service_clock: ClockMode
+
+
 class RestaurantMatch(RestaurantSummary):
     eligible_dishes: list[DishSummary]
     matched_dish_count: int
@@ -168,6 +204,18 @@ class ConstraintPatch(VersionCheck):
         return self
 
 
+class RestaurantReplacement(AddItem):
+    limits: ConstraintPatch | None = None
+
+    @model_validator(mode="after")
+    def validate_replacement_limits(self) -> Self:
+        if self.limits and (
+            self.limits.quantity_targets or self.limits.expected_version is not None
+        ):
+            raise ValueError("Replacement limits apply to the order, not individual items")
+        return self
+
+
 class CartConstraints(BaseModel):
     max_total_paise: int | None
     effective_max_total_paise: int | None
@@ -216,3 +264,7 @@ class CartSummary(BaseModel):
 
 class ActiveCart(BaseModel):
     cart: CartSummary | None
+
+
+class CartView(ActiveCart):
+    restaurant: RestaurantSummary | None = None

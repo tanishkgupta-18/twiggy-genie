@@ -333,6 +333,14 @@ Follow with a fresh turn such as `Add the second option` using the returned revi
 
 Metrics distinguish actual Gemini attempts from MCP calls and include input, output and thinking tokens, provider and tool time, elapsed turn time, and time to first SSE delivery observed by the server. Scripted tests report zero provider tokens. An estimated list-price cost uses uncached input and output plus thinking token counts, multiplied by the model's rates. Account quota, free-tier use and actual billed charges are separate from that estimate. [Gemini pricing](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite#pricing)
 
+## Semantic discovery and card history
+
+Ask Genie for a light breakfast, desserts, or `kuch chatpata batao`. Genie shows catalog prices, dietary labels, spice and estimated delivery, along with qualified recommendations about dish style. Search is read-only and respects saved dietary and allergy settings and active-cart limits. Prior recommendations and completed tool activity reappear with their original conversation turns.
+
+If you choose a dish from another restaurant, select **Keep current cart** or **Replace cart**. The switch validates the selected dish and the current cart version in one transaction. The per-order budget shows the amount remaining for the active order. A budget increase and an order placement each require their own approval.
+
+External MCP clients can discover the additive `search_dishes` and `replace_cart_restaurant` contracts through `tools/list`. See the [architecture](ARCHITECTURE.md#phase-71-semantic-discovery-and-cart-switching) and [local verification](PLAN.md#phase-71-manual-verification-and-fixes).
+
 ## Tests and evaluations
 
 ### Frontend and browser verification

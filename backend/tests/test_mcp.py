@@ -49,6 +49,8 @@ MANDATORY = {
     "cancel_order",
 }
 ADDITIONAL = {
+    "search_dishes",
+    "replace_cart_restaurant",
     "update_cart_item",
     "remove_from_cart",
     "replace_cart_item",
@@ -280,6 +282,59 @@ async def test_mcp_transport_legacy_and_discovery(live: Live) -> None:
         await client.discover()
         assert client.protocol_version == "2026-07-28"
         assert await run_tool(client, "view_cart") == {"cart": None, "restaurant": None}
+
+
+@pytest.mark.anyio
+async def test_search_dishes_exact_fuzzy_budget_and_read_only(live: Live) -> None:
+    token = await mint(live, diet="jain", budget=500)
+    async with open_mcp_client(live.url, token) as client:
+        exact = await run_tool(client, "search_dishes", {"queries": ["Jain Plate"]})
+        assert [(item["dish"]["id"], item["match"]) for item in exact["matches"]] == [
+            ("D0001", "exact")
+        ]
+        fuzzy = await run_tool(
+            client, "search_dishes", {"queries": ["Jian Plate"], "restaurant_id": "R001"}
+        )
+        assert fuzzy["matches"][0]["dish"]["id"] == "D0001"
+        assert fuzzy["matches"][0]["match"] == "fuzzy"
+        for arguments in (
+            {"queries": ["Jain Plate"], "quantity": 2, "max_total_paise": 59999},
+            {"queries": ["Closed Veg"]},
+            {"queries": ["Paneer Tikka"]},
+        ):
+            assert (await run_tool(client, "search_dishes", arguments))["matches"] == []
+        assert (await run_tool(client, "view_cart"))["cart"] is None
+
+
+@pytest.mark.anyio
+async def test_cart_restaurant_switch_is_atomic_and_versioned(live: Live) -> None:
+    token = await mint(live, diet="jain", budget=500, allergens=["soy"])
+    async with open_mcp_client(live.url, token) as client:
+        await run_tool(client, "set_cart_constraints", {"max_total_paise": 40000, "max_spice": 2})
+        before = await run_tool(client, "add_to_cart", {"dish_id": "D0001"})
+        preview = await run_tool(client, "preview_order")
+        args = {"expected_version": before["version"], "dish_id": "D0012", "acknowledged": True}
+        await run_tool(
+            client,
+            "replace_cart_restaurant",
+            {**args, "acknowledged": False},
+            error="INVALID_ARGUMENT",
+        )
+        await run_tool(
+            client, "replace_cart_restaurant", {**args, "quantity": 2}, error="BUDGET_LIMIT"
+        )
+        assert (await run_tool(client, "view_cart"))["cart"] == before
+        after = await run_tool(client, "replace_cart_restaurant", args)
+        assert after["id"] == before["id"] and after["version"] == before["version"] + 1
+        assert after["restaurant_id"] == "R002" and after["items"][0]["dish"]["id"] == "D0012"
+        assert after["constraints"] == before["constraints"]
+        await run_tool(client, "replace_cart_restaurant", args, error="STALE_CART")
+        await run_tool(
+            client,
+            "place_order",
+            {"confirmation_id": preview["confirmation_id"]},
+            error="CONFIRMATION_STALE",
+        )
 
 
 @pytest.mark.anyio

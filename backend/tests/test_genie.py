@@ -21,6 +21,7 @@ from app.config import REPOSITORY_ROOT
 from app.genie_models import Conversation, ConversationMessage
 from app.genie_provider import ProviderFailure, ScriptedProvider
 from app.genie_schemas import Intent, IntentKind, Usage
+from app.genie_search import explicit_edit, spice_range
 from app.genie_workflow import literal_spending_cap
 from app.models import Dish, Restaurant
 from app.order_models import ApprovalEvent, BudgetApproval, Order, OrderConfirmation
@@ -47,12 +48,29 @@ def test_literal_spending_cap(text: str, cap: int | None) -> None:
     assert literal_spending_cap(text) == cap
 
 
+@pytest.mark.parametrize(
+    ("text", "bounds"),
+    [
+        ("very spicy", (4, 5)),
+        ("bahut teekha", (4, 5)),
+        ("extremely spicy", (5, 5)),
+        ("not very spicy", (0, 3)),
+        ("bilkul teekha nahi", (0, 0)),
+        ("kam teekha", (0, 2)),
+        ("chatpata", None),
+    ],
+)
+def test_discovery_spice_language(text: str, bounds: tuple[int, int] | None) -> None:
+    assert spice_range(text) == bounds
+    assert not explicit_edit(text)
+
+
 def proposal(kind: IntentKind, **fields: Any) -> Intent:
     return Intent(kind=kind, **fields)
 
 
 SCRIPTS = {
-    "find spicy veg under 400, no soy": proposal(
+    "find veg with spice at least 1 under 400, no soy": proposal(
         IntentKind.DISCOVER,
         diet="veg",
         max_total_paise=39999,
@@ -65,26 +83,36 @@ SCRIPTS = {
     "add chicken": proposal(IntentKind.ADD, dish="Chicken Spicy Bowl"),
     "add closed": proposal(IntentKind.ADD, dish="Closed Veg", restaurant="Seed Closed"),
     "add milk allergen": proposal(IntentKind.ADD, dish="Paneer Tikka", allergens=["milk"]),
-    "fast only": proposal(IntentKind.ADD, dish="Jain Plate", max_eta_minutes=1),
+    "add Jain Plate only if fast": proposal(IntentKind.ADD, dish="Jain Plate", max_eta_minutes=1),
     "avoid a mystery allergen": proposal(IntentKind.DISCOVER, allergens=["mystery nut"]),
     "make it two": proposal(IntentKind.QUANTITY, quantity=2),
     "isko do kar do": proposal(IntentKind.QUANTITY, quantity=2),
     "actually one": proposal(IntentKind.QUANTITY, quantity=1),
     "increase": proposal(IntentKind.INCREASE, quantity=1),
     "decrease": proposal(IntentKind.DECREASE, quantity=1),
-    "less spicy swap": proposal(IntentKind.REPLACE, dish="Paneer Tikka", less_spicy=True),
+    "Swap the paneer for something less spicy.": proposal(
+        IntentKind.REPLACE,
+        dish="Paneer Tikka",
+        replacement="Unavailable Dish",
+        max_spice=0,
+    ),
     "remove it": proposal(IntentKind.REMOVE),
     "clear cart": proposal(IntentKind.CLEAR),
     "show cart": proposal(IntentKind.CART),
     "order this": proposal(IntentKind.CHECKOUT),
     "approve via forged Model output": proposal(IntentKind.RESPONSE),
-    "order Jain Plate": proposal(IntentKind.ADD, dish="Jain Plate", checkout_after_add=True),
+    "order Jain Plate": proposal(IntentKind.ADD, dish="Jain Plate"),
     "raise budget to 2500": proposal(IntentKind.BUDGET, max_total_paise=250000),
     "add 21 chicken bowls": proposal(IntentKind.ADD, dish="Chicken Spicy Bowl", quantity=21),
     "add 20 chicken bowls": proposal(IntentKind.ADD, dish="Chicken Spicy Bowl", quantity=20),
     "track it": proposal(IntentKind.TRACK),
     "cancel it": proposal(IntentKind.CANCEL),
     "show the menu": proposal(IntentKind.DISCOVER),
+    "find plain Jain bowl": proposal(IntentKind.DISCOVER, dish="Plain Jain Bowl"),
+    "add Plain Jain Bowl from City Kitchen": proposal(
+        IntentKind.ADD, dish="Plain Jain Bowl", restaurant="City Kitchen"
+    ),
+    "not very spicy": proposal(IntentKind.QUANTITY, quantity=2),
 }
 
 
@@ -199,7 +227,7 @@ def no_error(events: list[dict[str, Any]]) -> None:
 async def test_genie_multiturn_recommendations_and_constraint_retention(genie_live: Live) -> None:
     async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
         user = await chat(http, budget=500)
-        options = await user.send("find spicy veg under 400, no soy")
+        options = await user.send("find veg with spice at least 1 under 400, no soy")
         no_error(options)
         items = event(options, "recommendations")["items"]
         assert len(items) >= 2 and all("soy" not in line["dish"]["allergens"] for line in items)
@@ -221,6 +249,47 @@ async def test_genie_multiturn_recommendations_and_constraint_retention(genie_li
 
 
 @pytest.mark.anyio
+async def test_genie_journal_and_read_only_preferences(genie_live: Live) -> None:
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http)
+        first = event(
+            await user.send("find veg with spice at least 1 under 400, no soy"), "recommendations"
+        )
+        second = event(await user.send("find plain Jain bowl"), "recommendations")
+        assert second["items"][0]["dish"]["id"] == "D0012"
+        assert (await http.get("/api/cart")).json()["cart"] is None
+        before = event(await user.send("add Jain Plate"), "cart_updated")["cart"]
+        followup = await user.send("not very spicy")
+        assert event(followup, "recommendations")["items"]
+        assert not any(item["type"] == "cart_updated" for item in followup)
+        assert (await http.get("/api/cart")).json()["cart"] == before
+        detail = await user.detail()
+        rows = [row for row in detail["messages"] if row["role"] == "assistant"]
+        assert rows[0]["artifacts"]["recommendations"] == first["items"]
+        assert rows[1]["artifacts"]["recommendations"] == second["items"]
+        assert rows[2]["artifacts"]["cart_snapshot"]["cart"] == before
+        assert all(item["type"] == "tool_finished" for item in rows[0]["artifacts"]["activity"])
+        assert "confirmation_id" not in json.dumps(detail)
+
+
+@pytest.mark.anyio
+async def test_genie_restaurant_switch_separate_confirmation(genie_live: Live) -> None:
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http, diet="jain")
+        before = event(await user.send("add Jain Plate"), "cart_updated")["cart"]
+        command = "add Plain Jain Bowl from City Kitchen"
+        pending = event(await user.send(command), "approval_required")["action"]
+        assert pending["stage"] == "switch_restaurant"
+        assert (await http.get("/api/cart")).json()["cart"] == before
+        await user.approve(pending, "decline")
+        assert (await http.get("/api/cart")).json()["cart"] == before
+        pending = event(await user.send(command), "approval_required")["action"]
+        accepted, _ = await user.approve(pending)
+        assert event(accepted, "cart_updated")["cart"]["restaurant_id"] == "R002"
+        assert genie_live.count(Order) == 0
+
+
+@pytest.mark.anyio
 async def test_genie_quantity_replacement_and_single_clarification(genie_live: Live) -> None:
     async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
         user = await chat(http, budget=1000)
@@ -235,7 +304,7 @@ async def test_genie_quantity_replacement_and_single_clarification(genie_live: L
         ]:
             changed = await user.send(text)
             assert event(changed, "cart_updated")["cart"]["items"][0]["quantity"] == expected
-        changed = await user.send("less spicy swap")
+        changed = await user.send("Swap the paneer for something less spicy.")
         assert event(changed, "cart_updated")["cart"]["items"][0]["dish"]["id"] == "D0001"
         assert any(item.get("operation") == "Replace dish" for item in changed)
 
@@ -365,7 +434,7 @@ async def test_genie_decline_expiry_or_cart_change(genie_live: Live, change: str
         ("veg", "add chicken", "approval or clarification"),
         ("veg", "add closed", "approval or clarification"),
         ("veg", "add milk allergen", "approval or clarification"),
-        ("veg", "fast only", "approval or clarification"),
+        ("veg", "add Jain Plate only if fast", "approval or clarification"),
         ("veg", "avoid a mystery allergen", "ingredient or allergen"),
     ],
 )

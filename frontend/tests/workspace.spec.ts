@@ -32,7 +32,7 @@ async function createAccount(page: Page, budget = 500) {
   expect(cookie?.sameSite).toBe("Strict");
   await page.getByLabel("City").selectOption("Bengaluru");
   await page.getByLabel("Dietary preference").selectOption("veg");
-  await page.getByLabel("Default budget (₹)").fill(String(budget));
+  await page.getByLabel("Default per-order budget (₹)").fill(String(budget));
   await page.getByLabel("Peanut", { exact: true }).check();
   await expect(page.getByLabel("Peanut", { exact: true })).toBeChecked();
   return { token, email };
@@ -106,7 +106,7 @@ test("scripted ordering, refresh, declined approval, status and cancellation", a
   const cart = page.getByRole("complementary", { name: "Live cart" });
   await expect(cart.getByText("₹343", { exact: true }).first()).toBeVisible();
   await cart.getByRole("button", { name: `Increase ${dish} quantity` }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "spending limit" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "spending limit" }).first()).toBeVisible();
   await page.getByRole("button", { name: "Review order" }).click();
   await expect(page.getByRole("heading", { name: "Review your order" })).toBeVisible();
   expect(await countOrders(page, token)).toBe(0);
@@ -131,7 +131,7 @@ test("scripted ordering, refresh, declined approval, status and cancellation", a
   await shot(page, "tracking");
   await page.getByRole("button", { name: "Cancel order", exact: true }).click();
   await page.getByRole("button", { name: "Confirm cancellation" }).click();
-  await expect(page.getByRole("status")).toHaveText("Cancelled");
+  await expect(page.getByRole("status").filter({ hasText: /^Cancelled$/ })).toBeVisible();
   await page.getByRole("link", { name: "Order history", exact: true }).click();
   await expect(page.getByRole("link", { name: "View & track" })).toBeVisible();
   await page.getByRole("link", { name: "Genie", exact: true }).click();
@@ -151,7 +151,7 @@ test("mobile cart, budget, stale preview and separate high-value approval", asyn
   const { token } = await createAccount(page);
   await start(page);
   const cart = page.getByRole("complementary", { name: "Live cart" });
-  await cart.getByRole("button", { name: "Request a higher limit" }).click();
+  await cart.getByRole("button", { name: "Increase order budget" }).click();
   await page.getByLabel("New limit (₹)").fill("3000");
   await page.getByRole("button", { name: "Review new limit" }).click();
   await page.getByRole("button", { name: "Approve new limit" }).click();
@@ -211,9 +211,9 @@ test("preferences, explore filters, and explicit masked MCP credentials", async 
   await createAccount(page);
   await start(page);
   await page.getByRole("link", { name: "Preferences" }).click();
-  await page.getByLabel("Default budget (₹)").fill("800");
+  await page.getByLabel("Default per-order budget (₹)").fill("800");
   await page.getByRole("button", { name: "Save preferences" }).click();
-  await expect(page.getByRole("status")).toContainText("Preferences saved");
+  await expect(page.locator(".toast")).toContainText("Preferences saved");
   await page.getByRole("link", { name: "Explore" }).click();
   await page.getByLabel("Search", { exact: true }).fill("Chaat Hub 1");
   await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -231,6 +231,7 @@ test("preferences, explore filters, and explicit masked MCP credentials", async 
   await expect(page.getByText(/Expires .*local time/)).toBeVisible();
   await page.getByRole("button", { name: "Copy token" }).click();
   await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  await expect(page.locator(".toast")).toContainText("MCP token copied");
 });
 
 test("live Gemini through the rendered ordering workflow", async ({ page }) => {
@@ -305,4 +306,93 @@ test("interrupted SSE resumes the same cart turn", async ({ page }) => {
   await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("1");
   expect(attempts).toHaveLength(2);
   expect(attempts[1]).toEqual({ cursor: "1", body: attempts[0].body });
+  await expect(page.getByRole("region", { name: "Recommended dishes" })).toHaveCount(1);
+});
+
+test("historical cards survive navigation and switching requires a fresh confirmation", async ({
+  page,
+}) => {
+  test.skip(real);
+  const { email } = await createAccount(page, 1000);
+  await start(page);
+  const cart = page.getByRole("complementary", { name: "Live cart" });
+  const budget = cart.getByRole("region", { name: "Per-order budget" });
+  await expect(budget.getByText("₹1,000 remaining for this order")).toBeVisible();
+  await expect(budget.getByRole("progressbar")).toHaveAttribute("value", "0");
+  await send(page, discovery);
+  const past = page.locator(".messages").getByRole("region", { name: "Recommended dishes" });
+  await expect(past).toHaveCount(1);
+  await send(page, "Suggest a sweet dish.");
+  await expect(past).toHaveCount(2);
+  await expect(past.nth(0).getByRole("heading", { name: dish, exact: true })).toBeVisible();
+  await expect(past.nth(1).getByText("Dessert-style option").first()).toBeVisible();
+  await shot(page, "phase71-history");
+  const url = page.url();
+  await page.reload();
+  await expect(past).toHaveCount(2);
+  await page.getByRole("button", { name: "New conversation" }).click();
+  await expect(past).toHaveCount(0);
+  const original = new URL(url).searchParams.get("conversation");
+  expect(original).toBeTruthy();
+  await page.goto(url);
+  await expect(past).toHaveCount(2);
+  await page.getByRole("link", { name: "Explore" }).click();
+  await page.goto(url);
+  await expect(past).toHaveCount(2);
+  await page.getByRole("button", { name: "Log out" }).click();
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  const login = page.waitForResponse((response) => response.url().endsWith("/api/auth/login"));
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const { token } = await (await login).json();
+  await expect(page.getByRole("heading", { name: "Genie", exact: true })).toBeVisible();
+  await page.goto(url);
+  await expect(past).toHaveCount(2);
+  const historicalAdd = past.nth(0).getByRole("button", { name: `Add ${dish}`, exact: true });
+  await historicalAdd.evaluate((button) => {
+    if (button instanceof HTMLButtonElement) {
+      button.click();
+      button.click();
+    }
+  });
+  await expect(page.locator(".toast")).toContainText("Dish added");
+  await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("1");
+  const addOther = past.nth(1).getByRole("button", { name: /^Add / }).first();
+  await addOther.click();
+  const switchDialog = page.getByRole("dialog", { name: "Switch restaurants?" });
+  await expect(switchDialog).toBeVisible();
+  await shot(page, "phase71-switch");
+  await switchDialog.getByRole("button", { name: "Keep current cart" }).click();
+  await expect(cart.getByText(dish, { exact: true })).toBeVisible();
+  await addOther.click();
+  const changed = await page.request.patch(
+    `${process.env.TWIGGY_API_URL || "http://127.0.0.1:18007"}/api/cart/items/D0001`,
+    {
+      data: { quantity: 2 },
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  expect(changed.ok()).toBeTruthy();
+  await switchDialog.getByRole("button", { name: "Replace cart" }).click();
+  await expect(page.locator(".toast")).toContainText("Your cart changed");
+  await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("2");
+  await addOther.click();
+  await switchDialog.getByRole("button", { name: "Replace cart" }).click();
+  await expect(page.locator(".toast")).toContainText("Cart replaced");
+  await expect(cart.getByText(dish, { exact: true })).toHaveCount(0);
+  await expect(past).toHaveCount(2);
+  const lowered = await page.request.patch("/api/profile", {
+    data: { budget: 100 },
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(lowered.ok()).toBe(true);
+  const currentDish = await cart.locator(".cart-lines strong").first().textContent();
+  await historicalAdd.click();
+  await switchDialog.getByRole("button", { name: "Replace cart" }).click();
+  await expect(page.locator(".toast")).toContainText("spending limit");
+  await expect(cart.locator(".cart-lines strong").first()).toHaveText(currentDish ?? "");
+  expect(await countOrders(page, token)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await shot(page, "phase71-history-mobile");
 });

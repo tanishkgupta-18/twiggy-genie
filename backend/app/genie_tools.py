@@ -15,12 +15,14 @@ Emit = Callable[[TurnEvent], Awaitable[None]]
 OPERATIONS = {
     "view_cart": "Read cart",
     "search_restaurants": "Find compatible dishes",
+    "search_dishes": "Find compatible dishes",
     "get_menu": "Read restaurant menu",
     "set_cart_constraints": "Save cart constraints",
     "add_to_cart": "Add dish",
     "update_cart_item": "Update quantity",
     "remove_from_cart": "Remove dish",
     "replace_cart_item": "Replace dish",
+    "replace_cart_restaurant": "Replace cart restaurant",
     "clear_cart": "Clear cart",
     "preview_order": "Prepare checkout preview",
     "place_order": "Place approved order",
@@ -28,7 +30,7 @@ OPERATIONS = {
     "cancel_order": "Cancel order",
     "confirm_cart_budget_change": "Apply approved cart budget",
 }
-READ_ONLY = {"view_cart", "search_restaurants", "get_menu"}
+READ_ONLY = {"view_cart", "search_restaurants", "search_dishes", "get_menu"}
 
 SAFE_ERRORS = {
     "ALLERGEN": "The dish conflicts with an allergy restriction.",
@@ -52,9 +54,19 @@ SAFE_ERRORS = {
     "CITY_MISMATCH": "Discovery and checkout use the delivery city saved in your profile.",
     "PROVIDER_RATE_LIMIT": "The language service is at its request limit. Try again shortly.",
     "PROVIDER_NOT_CONFIGURED": "The language service is unavailable in this environment.",
+    "PROVIDER_TIMEOUT": "The language service took too long. Please try your request again.",
+    "PROVIDER_INVALID_OUTPUT": "I couldn't interpret that request. Could you rephrase it?",
+    "PROVIDER_UNAVAILABLE": "The language service is unreachable. Please try again shortly.",
+    "PROVIDER_AUTH_FAILED": "The language service could not authenticate.",
+    "PROVIDER_MODEL_UNAVAILABLE": "The configured language model is unavailable.",
+    "PROVIDER_REQUEST_FAILED": "The language service rejected the request. Try rephrasing it.",
+    "TOOL_FAILED": "The catalog or cart service couldn't complete this request. Please try again.",
     "GENIE_UNCERTAIN": "The response was interrupted. Review your current cart or order first.",
     "APPROVAL_REQUIRED": "Use the approval attached to the current preview.",
     "SPICE_CONFLICT": "Which spice limit should I use?",
+    "CART_SPICE_CONFLICT": "That preference conflicts with this cart's spice limits.",
+    "SPICE_LIMIT": "The dish falls outside your current spice limits.",
+    "DISH_UNAVAILABLE": "The dish is no longer available.",
     "UNKNOWN_ALLERGEN": "Which specific ingredient or allergen should I exclude?",
 }
 

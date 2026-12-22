@@ -15,11 +15,13 @@ export function DietBadge({ dish }: { dish: Dish }) {
 export function DishCard({
   dish,
   restaurant,
+  reason,
   add,
   disabled,
 }: {
   dish: Dish;
   restaurant: string;
+  reason?: string | null;
   add: (id: string) => void;
   disabled?: boolean;
 }) {
@@ -32,6 +34,7 @@ export function DishCard({
         </div>
         <h3>{dish.name}</h3>
         <p className="muted small">{restaurant}</p>
+        {reason && <p className="small">{reason}</p>}
         <div className="dish-meta">
           <span>
             <Star size={14} /> {dish.rating.toFixed(1)}

@@ -21,9 +21,17 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorText } from "../lib/http";
-import { type Activity, type CartControl, label, type Menu, money } from "../lib/types";
+import {
+  type Activity,
+  type CartControl,
+  label,
+  type Menu,
+  money,
+  type Recommendation,
+} from "../lib/types";
 import { useOrdering } from "../lib/use-ordering";
 import { useSession } from "./auth";
+import { useCartSwitch } from "./cart-switch";
 import { ApprovalCard, CartPanel } from "./cart";
 import { DishCard } from "./catalog";
 import { Navigation } from "./page-shell";
@@ -83,6 +91,28 @@ function ToolTrace({ activity }: { activity: Activity[] }) {
   );
 }
 
+function Recommendations({
+  items,
+  add,
+  disabled,
+}: {
+  items: Recommendation[];
+  add: (item: Recommendation) => void;
+  disabled: boolean;
+}) {
+  if (!items.length) return null;
+  return (
+    <section className="recommendations" aria-label="Recommended dishes">
+      <h2>Recommended dishes</h2>
+      <div className="dish-grid">
+        {items.map((item) => (
+          <DishCard key={item.dish.id} {...item} disabled={disabled} add={() => add(item)} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function Workspace() {
   const query = useSearchParams();
   const state = useOrdering(query.get("conversation"), true);
@@ -138,6 +168,7 @@ export function Workspace() {
     setNearEnd(true);
     void state.submit({ control: command });
   }
+  const cartSwitch = useCartSwitch(state.cart, control);
   const unavailable = state.busy || state.loading;
   const count = state.cart?.items.reduce((value, item) => value + item.quantity, 0) ?? 0;
   async function logout() {
@@ -324,13 +355,40 @@ export function Workspace() {
             <section className="messages" aria-label="Conversation messages">
               {state.messages.map((message, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: Messages render in journal order with no row state.
-                <div key={`${index}-${message.role}`} className={`message ${message.role}`}>
-                  {message.role === "assistant" && (
-                    <div className="message-author">
-                      <Sparkles size={15} /> Genie
-                    </div>
+                <div key={`${index}-${message.role}`} className="chat-turn">
+                  <div className={`message ${message.role}`}>
+                    {message.role === "assistant" && (
+                      <div className="message-author">
+                        <Sparkles size={15} /> Genie
+                      </div>
+                    )}
+                    <p>{message.text}</p>
+                  </div>
+                  {message.artifacts && (
+                    <>
+                      <ToolTrace activity={message.artifacts.activity} />
+                      <Recommendations
+                        items={message.artifacts.recommendations}
+                        add={cartSwitch.add}
+                        disabled={unavailable}
+                      />
+                      {message.artifacts.cart_snapshot?.cart && (
+                        <p className="muted small">
+                          Cart at this turn ·{" "}
+                          {money(message.artifacts.cart_snapshot.cart.total_paise)}
+                        </p>
+                      )}
+                      {message.artifacts.order_snapshot && (
+                        <p className="notice success order-update">
+                          Order {label(message.artifacts.order_snapshot.order.status)} ·{" "}
+                          {money(message.artifacts.order_snapshot.order.total_paise)}
+                          <Link href={`/orders/${message.artifacts.order_snapshot.order.id}`}>
+                            Track order
+                          </Link>
+                        </p>
+                      )}
+                    </>
                   )}
-                  <p>{message.text}</p>
                 </div>
               ))}
             </section>
@@ -349,21 +407,11 @@ export function Workspace() {
                 <p>{state.streamText}</p>
               </div>
             )}
-            {state.recommendations.length > 0 && (
-              <section className="recommendations" aria-label="Recommended dishes">
-                <h2>Recommended dishes</h2>
-                <div className="dish-grid">
-                  {state.recommendations.map((item) => (
-                    <DishCard
-                      key={item.dish.id}
-                      {...item}
-                      disabled={unavailable}
-                      add={(id) => control({ operation: "add", dish_id: id })}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
+            <Recommendations
+              items={state.recommendations}
+              add={cartSwitch.add}
+              disabled={unavailable}
+            />
             {state.pending && (
               <ApprovalCard
                 action={state.pending}
@@ -441,6 +489,7 @@ export function Workspace() {
           <CartPanel {...cartProps} close={() => setSheet(null)} />
         </Modal>
       )}
+      {cartSwitch.dialog}
     </main>
   );
 }

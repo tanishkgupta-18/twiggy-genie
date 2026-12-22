@@ -7,6 +7,7 @@ import { errorText, jsonBody } from "../lib/http";
 import { label, money, type Order, type Orders as OrdersResponse } from "../lib/types";
 import { useSession } from "./auth";
 import { PageShell } from "./page-shell";
+import { useToast } from "./toasts";
 import { Back, Empty, ErrorNotice, Modal } from "./ui";
 
 const timestamps = (value: string) =>
@@ -142,6 +143,7 @@ export function Orders() {
 
 export function Track({ id }: { id: string }) {
   const { get } = useSession();
+  const notify = useToast();
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
@@ -182,8 +184,10 @@ export function Track({ id }: { id: string }) {
     setError("");
     try {
       setOrder(await get<Order>(`orders/${id}/cancel`, jsonBody({})));
+      notify("Order cancelled.");
     } catch (cause) {
       setError(errorText(cause));
+      notify(errorText(cause), true);
     } finally {
       setCancelling(false);
       setConfirm(false);

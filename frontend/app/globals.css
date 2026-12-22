@@ -820,6 +820,18 @@ details > .field-grid {
   gap: 12px;
   flex-direction: column;
 }
+.toast {
+  position: fixed;
+  z-index: 100;
+  right: 1rem;
+  bottom: 1rem;
+  max-width: min(26rem, calc(100vw - 2rem));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  box-shadow: 0 6px 20px #0002;
+}
 .message {
   width: fit-content;
   max-width: min(90%, 570px);
@@ -829,7 +841,7 @@ details > .field-grid {
   white-space: pre-wrap;
 }
 .message.user {
-  align-self: flex-end;
+  margin-inline-start: auto;
   background: var(--accent-light);
 }
 .message.assistant {

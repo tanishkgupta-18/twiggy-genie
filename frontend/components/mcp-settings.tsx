@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApiError, errorText } from "../lib/http";
 import { useSession } from "./auth";
+import { useToast } from "./toasts";
 import { Brand, ErrorNotice } from "./ui";
 
 const mandatory = [
@@ -20,6 +21,7 @@ const mandatory = [
 
 export function MCPSettings({ endpoint }: { endpoint: string | null }) {
   const { get } = useSession();
+  const notify = useToast();
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
@@ -154,8 +156,10 @@ export function MCPSettings({ endpoint }: { endpoint: string | null }) {
                   try {
                     await navigator.clipboard.writeText(token);
                     setCopied(true);
+                    notify("MCP token copied.");
                   } catch {
                     setError("Clipboard unavailable. Reveal the token to copy it manually.");
+                    notify("Clipboard unavailable.", true);
                   }
                 }}
               >

@@ -1,6 +1,6 @@
 # Twiggy Genie implementation plan
 
-**Status: Phase 7 frontend implemented locally.** Phase 8 and external deployment require separate approval.
+**Status — Phase 7.1 is implemented and verified locally.** Phase 8 and external deployment require separate approval.
 
 ## Repository and data inspection
 
@@ -60,6 +60,7 @@ Case 1 also requests spicy food and ETA ≤30 minutes. With minimum spice 4, veg
 | 5. MCP · implemented locally | SDK 2.4.0, Inspector 2.5.0, authenticated exact `/mcp`, typed tool contracts and initialized client. | Inspector discovers all 15 tools. An evaluator bearer completes ordinary checkout using the mandatory tools. SDK tests cover advanced constraints, isolated owners and failure cases. Public HTTPS verification requires deployment approval. |
 | 6. Genie · implemented locally | Gemini 3.5 Flash-Lite, LangGraph, authenticated conversations, MCP capabilities, approval controller and replayable SSE. | Use real MCP for commerce, verify multi-turn and checkout guardrails, and measure live Gemini behavior with the original catalog. |
 | 7. Frontend · implemented locally | Account setup, Genie workspace, Explore, approval cards, order history and tracking, and MCP settings. | Local Playwright exercises scripted-provider and live Gemini ordering through Next.js, FastAPI, MCP and PostgreSQL. Public-host verification remains a separate gate. |
+| 7.1. Manual verification fixes · implemented locally | Dish-first semantic search, independent discovery limits, durable recommendation cards, explicit restaurant switches, notifications and per-order budget labels. | Run original-catalog Gemini probes, real MCP and PostgreSQL regressions, and scripted plus real-provider browser checks. Record provider failures separately from catalog outcomes. |
 | 8. Integration and evals · pending | Requires Phase 7 and authorized Gemini access. Freeze score rules, build state assertions, run original and adversarial suites, fix failures. | Run ≥25 original intents, target 40. Report all mandatory metrics, literal mismatches and companion coverage. Record one genuine failure with root cause, fix and comparable rerun. Deterministic guardrail checks commit zero unsafe mutations. |
 | 9. Good-to-have and bonus · pending | Requires verified M1–M6. Polish readable traces, add preference ranking and tracking push. Prioritize Hinglish, then local time and voice if practical. Weather needs a verified source and group orders need a separate ownership/concurrency design. | Personalization never overrides current constraints. Tracking reconnect restores history. Enabled real bonus flows have evidence, with typed fallback and approval for voice. |
 | 10. Deployment and final verification · pending | Requires Phase 8, completed approved Phase 9 scope, credentials and costs authorized. Deploy, verify, update README and walkthrough. | Public repo created after unlock, HTTPS UI and /mcp work from fresh clients, evaluator mint works, and deployed SSE plus restart are checked. Public files exclude secrets and unauthorized data. Docs give current setup, metrics and code-linked walkthrough. |
@@ -411,3 +412,56 @@ Earlier live runs exposed two issues. Gemini rounded “under ₹800” to the i
 2. **Why does reconnect avoid duplicate edits?** The [stream parser](frontend/lib/sse.ts) processes complete UTF-8 SSE frames and enforces event order. The [conversation controller](frontend/lib/use-ordering.ts) resends the same turn ID and bytes with its last cursor. PostgreSQL returns the existing journal, then the client reconciles the cart and pending preview.
 3. **How are approvals kept separate?** [Cart and approval UI](frontend/components/cart.tsx) renders the server's snapshot and the pending stage. The action carries the reference and conversation revision. High-value confirmation is a separate button after the first action. The Genie controller owns secret handles and the checkout transaction.
 4. **How do the screens adapt?** The [workspace](frontend/components/workspace.tsx) and [style tokens](frontend/app/globals.css) use one component tree with desktop panels, smaller-screen sheets, native dialog focus, and responsive catalog cards. The [browser suite](frontend/tests/workspace.spec.ts) uses actual services and synthetic accounts, with live Gemini enabled separately.
+
+## Phase 7.1 manual verification and fixes
+
+Phase 7 was checkpointed locally at `9e5c285` after reviewing the implementation and excluding private environment files, credentials, source dataset files, virtual environments and build output. Phase 7.1 builds on that checkpoint.
+
+| Report | Cause and resolution |
+|---|---|
+| BUG-001, BUG-002, BUG-006 | Gemini used abstract descriptions such as “breakfast” and “sweet” as dish names. The old filter matched literal strings. The proposal now separates names, meals and preferences and submits bounded alternative terms to dish-first discovery. |
+| BUG-003 | The journal already held recommendation events, but the API hydrated the latest list and the UI rendered it once after the transcript. The detail response now joins completed messages to their journal revision and returns per-message artifacts. |
+| BUG-004 | Most discovery filters were previously merged into conversation constraints. Discovery now restores the prior limits after the read. A subsequent independent search starts from profile and current cart restrictions. Provider and catalog results are for a synthetic authenticated profile. |
+| BUG-005, BUG-010 | A fixed recommendation sentence and fallback workflow error obscured outcomes. Genie now names the requested style or price intent where possible, reports only verified matching dishes and gives distinct provider, catalog, budget, and ambiguous-cart messages. |
+| BUG-007, BUG-008 | The baseline interpreted “very tikha” as minimum spice 3 and returned a level-3 dish. Explicit high- and low-spice expressions are now normalized before filtering. A separate English baseline probe timed out at the provider. |
+| BUG-009 | The old intent had numeric spice and a literal name but lacked an independent flavor preference. Chatpata now supplies a flavor signal that can be combined with the deterministic spice range. |
+| BUG-011 | Cart actions previously depended more heavily on model classification. A dedicated scripted regression misclassifies “not very spicy” as a quantity edit and asserts the actual cart is byte-for-byte unchanged. The exact original reported mutation was not reproduced against the reporting user's cart. |
+
+### Walkthrough
+
+- [Gemini provider](backend/app/genie_provider.py) proposes typed constraints and search signals. [Search planning](backend/app/genie_search.py) bounds retrieval to two MCP calls, applies deterministic culinary clues, validates reranking IDs and generates grounded card reasons. [Discovery](backend/app/discovery.py) applies catalog, profile and active-cart policy before ranking.
+- [Conversation storage](backend/app/genie_store.py) rehydrates completed recommendation, tool, cart and order artifacts from the existing journal. [The ordering hook](frontend/lib/use-ordering.ts) replaces transient SSE content after reconciliation. [The workspace](frontend/components/workspace.tsx) preserves recommendation-to-message association.
+- [The cart switch dialog](frontend/components/cart-switch.tsx) captures the displayed cart version. [Genie](backend/app/genie_workflow.py) also supports an expiring, separate conversational switch action. [The cart service](backend/app/carts.py) validates and commits a replacement in one transaction, retaining order-level restrictions and invalidating prior previews through the cart version.
+- [Toast feedback](frontend/components/toasts.tsx) uses committed tool or API results. [The cart panel](frontend/components/cart.tsx) shows the effective ceiling and what remains for this order. Persistent budget and checkout messages are still rendered in the respective panels.
+
+### Verification environment
+
+The local checks use synthetic accounts, the original 120 restaurants and 3,000 dishes, authenticated Streamable HTTP MCP, an isolated PostgreSQL instance, and a simulated catalog clock at 20:00 IST. This phase needs no new packages or database tables. No original competition intents were modified or evaluated as Phase 8 work.
+
+Run the supplementary provider probes against the local real-Gemini API from `backend`. The runner writes structured evidence with tool search arguments, selected IDs, checks, usage and latency. It keeps authentication and API keys out of the output.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.verify_semantic_live .venv/phase71-results.jsonl --port 18071
+```
+
+The catalog contains spice levels, prices, diet labels, listed allergens and estimated delivery data. Texture, flavor and meal suitability use culinary inference. Healthy claims are limited to a catalog cuisine category. Fuzzy matches can surface plausible spellings for selection. Narrow compound requirements may produce an empty result and a clarification. The conversation detail API retains its bounded recent-message window.
+
+### Observed local results
+
+| Probe | Baseline | Phase 7.1 |
+|---|---|---|
+| Light breakfast | The literal dish field contained “breakfast,” yielding zero dishes. | Rava Upma (D0003) and Idli Sambar Combo (D0011). |
+| Sweet dishes | Both sweet prompts yielded zero dishes when the proposal used literal dish text. | Gulab Jamun, Rasmalai and Fruit Custard. The Hinglish “Kuch meetha suggest karo” returned the same three dish families. |
+| Very tikha and extremely spicy | Very tikha admitted at least one 3/5 match. Another baseline high-spice request timed out. | The confirmed very-tikha results all rated 4–5/5. The focused extremely-spicy rerun selected three dishes rated 5/5. |
+| Chatpata and teekha | The prompt supplied only a minimum spice level, so some results lacked a flavor match. | Pav Bhaji and Pani Puri (Regular) met both the culinary cue and the numeric spice floor. |
+| Halka and chatpata under ₹200 | Included in the supplementary fix checks. | Pani Puri (D0905) at ₹170 matched both criteria. |
+| Constrained search followed by sweet | The baseline constrained turn timed out and the follow-up literal “sweet” returned zero. | Four eligible dishes below ₹300 and within 30 minutes. The following dessert request used the saved ₹500 budget and excluded peanuts without retaining the temporary spice, ETA or ₹300 filters. Discovery left the cart empty. |
+| Light dinner | The first comparable run included a dessert and a snack among the light dishes. | The focused rerun returned Rava Upma and Idli Sambar. The combined light-and-meal filter now requires meal candidates. |
+
+Gemini 3.5 Flash-Lite completed all 21 requested prompts and two sequential probes in the paced run. It made 36 provider calls and 47 MCP calls, reporting 15,798 input and 3,901 output tokens. Median end-to-end latency was 3,936 ms, median first SSE delivery observed by the server was 56 ms, and the longest turn was 13,478 ms. Seven provider failures were absorbed by bounded retries or by using verified catalog candidates when optional reranking failed. Four focused final checks added 4 model calls, 8 MCP calls, 2,564 input tokens and 686 output tokens. The early run recorded two provider timeouts and two rate-limited sequential turns. These measurements are supplementary local regression probes.
+
+Six scripted Playwright tests passed on the production build. They cover multi-turn card history, reload, navigation, logout and login, interrupted-stream replay, the current approval flow, responsive layouts, budget display, toast feedback and restaurant replacement with stale-version recovery. A fresh backend process read both saved recommendation groups and their completed tool activity using conversation GET alone. In the live Playwright rerun, Gemini found D0001, checkout held zero orders until approval and committed one afterward. The discovery turn took 3,748 ms and reported 2 provider calls, 2 MCP calls, 644 input tokens and 77 output tokens. The first live browser attempt failed after a provider request error.
+
+The final PostgreSQL suite passed 161 tests with the official MCP Inspector and the opt-in live Gemini regression enabled. Inspector negotiated `2025-11-25`, discovered all 17 tools, and completed and cancelled a ₹343 test order. Confirmation replay returned `CONFIRMATION_CONSUMED`. The live workflow confirmed the less-spicy replacement, the distinct approval after an explicit “Order” request, and both high-value approval stages for a ₹2,401 cart. Earlier runs exposed model variability in the replacement name and the checkout-preview flag. The controller now resolves an explicitly delegated less-spicy replacement against the cart and treats a direct order request as a request for a preview after adding. The Playwright follow-up also confirmed that duplicate Add clicks produced one item and that a lower saved budget caused a historical selection to fail without changing the existing cart.
+
+Alembic reached head `0004` in the disposable database and reported no pending schema operations. Catalog ingestion kept 120 restaurant and 3,000 dish rows. The assignment and all six supplied data artifact hashes matched the originals. Ruff, strict mypy, Python compilation, Biome, TypeScript and the production Next.js build passed locally.

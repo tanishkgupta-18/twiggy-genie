@@ -142,10 +142,10 @@ export function CartPanel({
           {warning.message}
         </p>
       ))}
-      <section className="budget-box" aria-label="Cart budget">
+      <section className="budget-box" aria-label="Per-order budget">
         <div>
           <span>
-            <Wallet size={16} /> Spending limit
+            <Wallet size={16} /> Per-order budget
           </span>
           <strong>{limit !== null ? money(limit) : "No limit set"}</strong>
         </div>
@@ -153,20 +153,20 @@ export function CartPanel({
           <>
             <progress
               max={Math.max(1, limit)}
-              value={Math.min(total, Math.max(1, limit))}
+              value={limit === 0 ? Number(total > 0) : Math.min(total, limit)}
               aria-label="Budget used"
             />
             <p className="muted small">
               {total > limit
-                ? `${money(total - limit)} over limit`
-                : `${money(limit - total)} remaining`}
+                ? `${money(total - limit)} over this order's budget`
+                : `${money(limit - total)} remaining for this order`}
             </p>
           </>
         )}
         {cart?.constraints.max_total_paise != null && (
           <p className="muted small">
             Cart limit {money(cart.constraints.max_total_paise)}
-            {profile?.budget != null ? ` · Saved ${money(profile.budget * 100)}` : ""}
+            {profile?.budget != null ? ` · Saved preference ${money(profile.budget * 100)}` : ""}
           </p>
         )}
         {cart?.constraints.diet && (
@@ -192,7 +192,7 @@ export function CartPanel({
             disabled={busy}
             onClick={() => setDialog("budget")}
           >
-            Request a higher limit
+            Increase order budget
           </button>
         )}
       </section>
@@ -294,6 +294,39 @@ export function ApprovalCard({
   const isBudget = action.stage === "budget";
   const second = action.stage === "high_value";
   const seconds = Math.max(0, Math.ceil((Date.parse(action.expires_at) - now) / 1000));
+  if (action.stage === "switch_restaurant" && action.switch_candidate) {
+    return (
+      <section className="approval-card surface" aria-label="Restaurant switch confirmation">
+        <h3>Switch restaurants?</h3>
+        <p>
+          Replace the items from {restaurant ?? "your current restaurant"} with{" "}
+          {action.switch_quantity} × {action.switch_candidate.dish.name} from{" "}
+          {action.switch_candidate.restaurant}?
+        </p>
+        {!seconds && (
+          <p className="muted small">This confirmation expired. Select the dish again.</p>
+        )}
+        <div className="action-row">
+          <button
+            className="button outline"
+            disabled={busy}
+            type="button"
+            onClick={() => decide("decline")}
+          >
+            Keep current cart
+          </button>
+          <button
+            className="button primary"
+            disabled={busy || !seconds}
+            type="button"
+            onClick={() => decide("approve")}
+          >
+            Replace cart
+          </button>
+        </div>
+      </section>
+    );
+  }
   return (
     <section
       className="approval-card surface"

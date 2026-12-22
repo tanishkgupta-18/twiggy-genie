@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.commerce_policy import (
@@ -29,6 +29,7 @@ from app.commerce_schemas import (
     ConstraintPatch,
     QuantityTarget,
     ReplaceItem,
+    RestaurantReplacement,
     SetQuantity,
 )
 from app.models import Cart, CartItem, CartQuantityTarget, Dish, Profile, Restaurant
@@ -227,34 +228,52 @@ class CartService:
             cart.version += 1
             return ActiveCart(cart=None)
 
+    def replace_restaurant(self, command: RestaurantReplacement) -> CartSummary:
+        with self._edit(command.expected_version) as (profile, cart, _):
+            dish = self._dish(command.dish_id)
+            if cart.restaurant_id is None or cart.restaurant_id == dish.restaurant_id:
+                raise CommerceError(409, "STALE_CART", "The cart restaurant has changed")
+            if command.limits is not None:
+                self.apply_limits(profile, cart, command.limits)
+            self.db.execute(delete(CartQuantityTarget).where(CartQuantityTarget.cart_id == cart.id))
+            self.db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+            cart.restaurant_id = None
+            self._add_quantity(cart, dish, command.quantity)
+            return self._finish(profile, cart, changed=True, validate_contents=True)
+
+    def apply_limits(
+        self, profile: Profile, cart: Cart, command: ConstraintPatch, *, created: bool = False
+    ) -> None:
+        cap = effective_cart_budget(profile, cart)
+        if (
+            command.max_total_paise is not None
+            and cap is not None
+            and command.max_total_paise > cap
+        ):
+            raise CommerceError(
+                409,
+                "BUDGET_CHANGE_REQUIRED",
+                "Raising the cart ceiling requires explicit budget approval",
+                effective_max_total_paise=cap,
+                current_version=None if created else cart.version,
+            )
+        cart.max_total_paise = lower_limit(cart.max_total_paise, command.max_total_paise)
+        cart.diet = strongest_diet(cart.diet, command.diet)
+        cart.allergens = sorted(set(cart.allergens).union(command.exclude_allergens))
+        cart.max_eta_minutes = lower_limit(cart.max_eta_minutes, command.max_eta_minutes)
+        if command.min_spice is not None:
+            cart.min_spice = max(cart.min_spice or 0, command.min_spice)
+        cart.max_spice = lower_limit(cart.max_spice, command.max_spice)
+        if (
+            cart.min_spice is not None
+            and cart.max_spice is not None
+            and cart.min_spice > cart.max_spice
+        ):
+            raise CommerceError(422, "SPICE_CONFLICT", "Minimum spice exceeds the cart maximum")
+
     def set_constraints(self, command: ConstraintPatch) -> CartSummary:
         with self._edit(command.expected_version, create=True) as (profile, cart, created):
-            cap = effective_cart_budget(profile, cart)
-            if (
-                command.max_total_paise is not None
-                and cap is not None
-                and command.max_total_paise > cap
-            ):
-                raise CommerceError(
-                    409,
-                    "BUDGET_CHANGE_REQUIRED",
-                    "Raising the cart ceiling requires explicit budget approval",
-                    effective_max_total_paise=cap,
-                    current_version=cart.version if not created else None,
-                )
-            cart.max_total_paise = lower_limit(cart.max_total_paise, command.max_total_paise)
-            cart.diet = strongest_diet(cart.diet, command.diet)
-            cart.allergens = sorted(set(cart.allergens).union(command.exclude_allergens))
-            cart.max_eta_minutes = lower_limit(cart.max_eta_minutes, command.max_eta_minutes)
-            if command.min_spice is not None:
-                cart.min_spice = max(cart.min_spice or 0, command.min_spice)
-            cart.max_spice = lower_limit(cart.max_spice, command.max_spice)
-            if (
-                cart.min_spice is not None
-                and cart.max_spice is not None
-                and cart.min_spice > cart.max_spice
-            ):
-                raise CommerceError(422, "SPICE_CONFLICT", "Minimum spice exceeds the cart maximum")
+            self.apply_limits(profile, cart, command, created=created)
             updated = self.db.is_modified(cart)
             for requested in command.quantity_targets:
                 dish = self._dish(requested.dish_id)
