@@ -73,6 +73,11 @@ def proposal(kind: IntentKind, **fields: Any) -> Intent:
 
 
 SCRIPTS = {
+    "something tasty": proposal(IntentKind.DISCOVER, preferences=["comfort"]),
+    "Plain Jain Bowl for two": proposal(IntentKind.QUANTITY, quantity=2),
+    "Egg Bowl please": proposal(IntentKind.ADD, dish="Egg Bowl"),
+    "Chinese dishes with no soy": proposal(IntentKind.DISCOVER, search_terms=["veg", "rice"]),
+    "Add two of option 1 to my cart.": proposal(IntentKind.ADD, dish="Jain Plate"),
     "Recommend spicy vegetarian dishes.": proposal(IntentKind.DISCOVER, min_spice=3),
     "Something spicier and faster.": proposal(IntentKind.DISCOVER, objective="refine"),
     "Which restaurant has the best rating?": proposal(IntentKind.DISCOVER),
@@ -326,6 +331,39 @@ async def test_genie_restaurant_entity_routing_and_journal(genie_live: Live) -> 
         messages = (await user.detail())["messages"]
         assert messages[1]["artifacts"]["restaurants"] == restaurants
         assert (await http.get("/api/cart")).json()["cart"] is None
+
+
+@pytest.mark.anyio
+async def test_genie_noun_phrase_stays_read_only_and_vague_request_asks(genie_live: Live) -> None:
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http, budget=1000, allergens=["egg"])
+        vague = await user.send("something tasty")
+        assert event(vague, "message_delta")["text"].startswith("What kind of food")
+        assert event(vague, "turn_finished")["metrics"]["tool_calls"] == 1
+        group = await user.send("Plain Jain Bowl for two")
+        assert [row["dish"]["id"] for row in event(group, "recommendations")["items"]] == ["D0012"]
+        assert (await user.detail())["state"]["search"]["arguments"][0]["quantity"] == 2
+        allergic = await user.send("Egg Bowl please")
+        alternatives = event(allergic, "recommendations")["items"]
+        assert all("egg" not in row["dish"]["allergens"] for row in alternatives)
+        assert "couldn't find an exact eligible match" in event(allergic, "message_delta")["text"]
+        assert (await http.get("/api/cart")).json()["cart"] is None
+        await user.send("Plain Jain Bowl for two")
+        selected = await user.send("Add two of option 1 to my cart.")
+        changed = event(selected, "cart_updated")["cart"]
+        assert [(row["dish"]["id"], row["quantity"]) for row in changed["items"]] == [("D0012", 2)]
+        assert not any(row["type"] == "preview_ready" for row in selected)
+
+
+@pytest.mark.anyio
+async def test_genie_explicit_cuisine_cannot_be_replaced_by_general_search_terms(
+    genie_live: Live,
+) -> None:
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http, allergens=["soy"])
+        events = await user.send("Chinese dishes with no soy")
+        assert event(events, "recommendations")["items"] == []
+        assert (await user.detail())["state"]["search"]["arguments"][0]["cuisine"] == "Chinese"
 
 
 @pytest.mark.anyio

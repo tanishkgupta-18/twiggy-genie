@@ -106,6 +106,7 @@ def serve(
         )
         thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         thread.start()
+        pool: QueuePool | None = None
         try:
             # Probe actual readiness. A bound socket can exist before lifespan initializes.
             for _ in range(40):
@@ -117,12 +118,16 @@ def serve(
             else:
                 pytest.fail("MCP test server did not become ready")
             app_db = cast(Engine, app.state.database_engine)
+            assert isinstance(app_db.pool, QueuePool)
+            pool = app_db.pool
             yield Live(base, engine, app_db, config)
-            assert isinstance(app_db.pool, QueuePool) and app_db.pool.checkedout() == 0
         finally:
             server.should_exit = True
             thread.join(10)
             assert not thread.is_alive()
+            # Check the original pool after Uvicorn drains the final SSE journal reads.
+            if pool is not None:
+                assert pool.checkedout() == 0
 
 
 @pytest.fixture

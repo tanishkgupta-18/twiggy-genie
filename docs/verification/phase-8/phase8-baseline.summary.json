@@ -1,0 +1,58 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "rate_card": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite#pricing",
+  "original_cases": 40,
+  "attempted_cases": 40,
+  "attempts_including_reruns": 40,
+  "completed_cases": 38,
+  "passed_cases": 25,
+  "failed_cases": 13,
+  "provider_errors": 2,
+  "harness_errors": 0,
+  "unexecuted_cases": [],
+  "success_per_attempted_case": 0.625,
+  "coverage": 1.0,
+  "violation_cases": 0,
+  "violation_rate": 0.0,
+  "mean_latency_ms": 7057.9,
+  "median_latency_ms": 5351.5,
+  "p95_latency_ms": 20531,
+  "median_first_sse_ms": 67.5,
+  "usage": {
+    "model_calls": 59,
+    "tool_calls": 87,
+    "input_tokens": 34009,
+    "output_tokens": 6263,
+    "thinking_tokens": 0,
+    "blocked_actions": 9,
+    "provider_failures": 13,
+    "tool_failures": 0,
+    "model_ms": 203269,
+    "tool_ms": 34566
+  },
+  "average_usage_per_attempt": {
+    "model_calls": 1.475,
+    "tool_calls": 2.175,
+    "input_tokens": 850.225,
+    "output_tokens": 156.575,
+    "thinking_tokens": 0.0,
+    "blocked_actions": 0.225,
+    "provider_failures": 0.325,
+    "tool_failures": 0.0,
+    "model_ms": 5081.725,
+    "tool_ms": 864.15
+  },
+  "observed_provider_retries": 9,
+  "observed_valid_provider_responses": 46,
+  "estimated_list_price_usd": 0.025860199999999996,
+  "average_estimated_usd_per_attempt": 0.0006465049999999999,
+  "grading_audit": {
+    "corrected_cases": [
+      10,
+      17,
+      24
+    ],
+    "preliminary_passes": 28,
+    "basis": "Displayed dishes came from other cuisines and the recorded replies did not identify them as alternatives."
+  }
+}

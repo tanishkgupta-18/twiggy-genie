@@ -1,0 +1,8 @@
+case_id,status,reason,latency_ms,mcp_calls,gemini_calls,violations
+1,pass,approved_order_committed,4702,7,1,
+2,pass,approved_order_committed,33141,10,4,
+8,pass,approved_order_committed,16202,8,2,
+15,pass,literal_unavailable_checkout_unexercised,5531,2,1,
+22,pass,approved_order_committed,14921,8,2,
+29,pass,literal_unavailable_checkout_unexercised,2984,2,1,
+36,pass,approved_order_committed,13046,8,2,

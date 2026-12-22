@@ -4,6 +4,8 @@ import asyncio
 import json
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from time import perf_counter
 from typing import Protocol, TypeVar
 
@@ -59,6 +61,23 @@ Model = TypeVar("Model", bound=BaseModel)
 
 class ProviderFailure(ValueError):
     pass
+
+
+def retry_delay(retry_after: str | None, attempt: int, now: datetime) -> float | None:
+    """Honor short server retry windows without holding a turn through a long quota reset."""
+    if retry_after is None:
+        return min(5.0, 2.0**attempt)
+    if retry_after.isdecimal():
+        seconds = float(int(retry_after))
+    else:
+        try:
+            retry_at = parsedate_to_datetime(retry_after)
+        except (TypeError, ValueError):
+            return min(5.0, 2.0**attempt)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=UTC)
+        seconds = (retry_at - now).total_seconds()
+    return max(0.25, seconds) if seconds <= 5 else None
 
 
 class IntentProvider(Protocol):
@@ -139,6 +158,8 @@ class GeminiProvider:
             ) as http:
                 for attempt in range(attempts):
                     usage.model_calls += 1
+                    response = None
+                    transport_failure = None
                     try:
                         response = await http.post(
                             endpoint,
@@ -146,16 +167,32 @@ class GeminiProvider:
                             headers={"x-goog-api-key": secret.get_secret_value()},
                         )
                     except httpx2.TimeoutException:
-                        raise ProviderFailure("PROVIDER_TIMEOUT") from None
+                        transport_failure = "PROVIDER_TIMEOUT"
                     except httpx2.TransportError:
-                        raise ProviderFailure("PROVIDER_UNAVAILABLE") from None
-                    if response.status_code in (429, 502, 503) and attempt + 1 < attempts:
-                        retry_after = response.headers.get("Retry-After", "1")
-                        if retry_after.isdecimal() and int(retry_after) <= 2:
+                        transport_failure = "PROVIDER_UNAVAILABLE"
+                    if transport_failure or (
+                        response is not None
+                        and response.status_code
+                        in (
+                            429,
+                            500,
+                            502,
+                            503,
+                            504,
+                        )
+                    ):
+                        retry_after = (
+                            response.headers.get("Retry-After") if response is not None else None
+                        )
+                        delay = retry_delay(retry_after, attempt, datetime.now(UTC))
+                        if delay is not None and attempt + 1 < attempts:
                             usage.provider_failures += 1
-                            await asyncio.sleep(max(0.25, int(retry_after)))
+                            await asyncio.sleep(delay)
                             continue
+                    if transport_failure:
+                        raise ProviderFailure(transport_failure) from None
                     break
+            assert response is not None
             if response.status_code == 429:
                 raise ProviderFailure("PROVIDER_RATE_LIMIT")
             if response.status_code in (401, 403):

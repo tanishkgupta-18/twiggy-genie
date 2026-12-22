@@ -54,13 +54,16 @@ from app.genie_schemas import (
     Usage,
 )
 from app.genie_search import (
+    descriptive_dish,
     discover,
+    displayed_add,
     explicit_edit,
     explicit_order,
     ground_preferences,
     search_plan,
     spice_range,
     summary,
+    vague_food_request,
 )
 from app.genie_tools import Emit, GenieTools, WorkflowFailure
 from app.order_models import ApprovalStage
@@ -856,6 +859,29 @@ async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphSt
         )
     ground_preferences(proposal, work.text)
     ground_objective(proposal, work.text)
+    if selection := displayed_add(work.text):
+        proposal = Intent(kind=IntentKind.ADD, option=selection[0], quantity=selection[1])
+    if vague_food_request(work.text) and previous is None:
+        work.ask("What kind of food would you like, or is there a budget I should use?")
+        return {"route": "finish"}
+    if not explicit_edit(work.text) and proposal.objective == "dish":
+        described = descriptive_dish(work.text, proposal.dish)
+        if described and (
+            proposal.kind is IntentKind.ADD
+            or (
+                described[1] is not None
+                and proposal.kind
+                in {
+                    IntentKind.DISCOVER,
+                    IntentKind.GENERAL,
+                    IntentKind.QUANTITY,
+                    IntentKind.INCREASE,
+                }
+            )
+        ):
+            proposal.kind = IntentKind.DISCOVER
+            proposal.dish, proposal.quantity = described
+            proposal.checkout_after_add = False
     if previous and previous.objective == "advice" and previous.advice_goal == "avoid":
         answer = normalized(work.text).strip(".!?")
         criterion = {

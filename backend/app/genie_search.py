@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 from app.commerce_schemas import Cuisine, DishSearchFilters, DishSearchResult
 from app.discovery import normalized_name
@@ -57,6 +57,75 @@ EDIT_NEGATION = re.compile(
     r"|\b(?:add|order|remove|change)\s+(?:mat|nahi|nahin)\b|मत करो",
     re.I,
 )
+VAGUE_FOOD = re.compile(
+    r"(?:please\s+|i (?:want|would like)\s+)?"
+    r"(?:something|anything|some food|a meal)"
+    r"(?:\s+(?:nice|good|great|tasty|delicious|yummy|to eat)){0,2}(?:\s+please)?",
+    re.I,
+)
+PORTIONS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+
+
+def vague_food_request(text: str) -> bool:
+    return VAGUE_FOOD.fullmatch(" ".join(text.split()).strip(".!?")) is not None
+
+
+def displayed_add(text: str) -> tuple[int, int] | None:
+    """Resolve only orders of the form 'add [quantity of] option N'."""
+    match = re.fullmatch(
+        r"(?:please\s+)?add\s+(?:(\w+)\s+of\s+)?(?:the\s+)?"
+        r"(?:option\s+([1-5])|(first|second|third|fourth|fifth)\s+option)"
+        r"(?:\s+to\s+(?:my|the)\s+cart)?(?:\s+please)?",
+        " ".join(text.split()).strip(".!?"),
+        flags=re.I,
+    )
+    if match is None:
+        return None
+    count = (match[1] or "one").casefold()
+    quantity = (
+        int(count)
+        if count.isascii() and count.isdecimal() and len(count) <= 2
+        else (PORTIONS.get(count, 0))
+    )
+    if not 1 <= quantity <= 99:
+        return None
+    option = int(match[2]) if match[2] else ORDINALS[match[3].casefold()]
+    return option, quantity
+
+
+def descriptive_dish(text: str, proposed_name: str | None) -> tuple[str, int | None] | None:
+    phrase = " ".join(text.split()).strip(".!?")
+    portion = re.search(
+        r"\s+for\s+([1-9][0-9]?|one|two|three|four|five|six|seven|eight|nine|ten)"
+        r"(?:\s+(?:people|persons))?(?:,?\s+please)?$",
+        phrase,
+        re.I,
+    )
+    quantity = None
+    if portion:
+        number = portion[1].casefold()
+        quantity = int(number) if number.isdecimal() else PORTIONS[number]
+    if proposed_name and f" {normalized_name(proposed_name)} " in f" {normalized_name(phrase)} ":
+        return proposed_name, quantity
+    if portion:
+        name = re.sub(
+            r"^(?:please\s+|i (?:want|would like)\s+)", "", phrase[: portion.start()], flags=re.I
+        )
+        if re.fullmatch(r"[^?!.:,]{3,80}", name) and not vague_food_request(name):
+            return name, quantity
+    return None
 
 
 def explicit_edit(text: str) -> bool:
@@ -82,6 +151,16 @@ def spice_range(text: str) -> tuple[int, int] | None:
 
 
 def ground_preferences(intent: Intent, text: str) -> None:
+    cuisines = [
+        name
+        for name in get_args(Cuisine)
+        if re.search(
+            rf"\b{re.escape(name)}\s+(?:food|cuisine|dishes?|restaurants?|meals?)\b", text, re.I
+        )
+        and not re.search(rf"\b(?:no|not|avoid|except)\s+{re.escape(name)}\b", text, re.I)
+    ]
+    if len(cuisines) == 1:
+        intent.cuisine = cuisines[0]
     for style, words in TASTE_WORDS.items():
         if re.search(rf"(?<!\w)(?:{words})(?!\w)", text, re.I) and style not in intent.preferences:
             if len(intent.preferences) < 5:
@@ -169,6 +248,7 @@ REASONS = {
     "comfort": "A comfort-food style option",
     "healthy": "Listed in the catalog’s Healthy cuisine category",
 }
+FUZZY_ALTERNATIVE = "Similar eligible dish name"
 
 
 async def discover(
@@ -246,6 +326,8 @@ async def discover(
             ),
             None,
         )
+        if intent.dish and row.match == "fuzzy":
+            reason = FUZZY_ALTERNATIVE
         chosen.append(Recommendation(restaurant=row.restaurant.name, dish=row.dish, reason=reason))
         if len(chosen) == take:
             break
@@ -258,6 +340,11 @@ def summary(intent: Intent, choices: list[Recommendation], plan: dict[str, objec
         return (
             "I couldn't find an open catalog dish that fits those preferences and limits. "
             "Would you like to try a different dish style?"
+        )
+    if intent.dish and all(item.reason == FUZZY_ALTERNATIVE for item in choices):
+        return (
+            "I couldn't find an exact eligible match. "
+            "Here are alternative dishes with similar names."
         )
     style = next(
         (

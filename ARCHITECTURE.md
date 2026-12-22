@@ -478,6 +478,12 @@ Restaurant decisions use `search_restaurants` and the restaurant's own rating. F
 
 Advisory replies identify the actual filter or ask one question when the criterion is missing. Value ranking uses paise per rating point with a denominator floor of one, followed by rating, ETA and stable ID. That heuristic applies only to the displayed comparison set. The response cannot establish portion weight or allergen cross-contact information. Bounded catalog retrieval and the available data limit each comparison.
 
+## Phase 8 evaluation boundary
+
+The evaluation runner drives the public web account and Genie SSE routes. Its local launcher observes the real Gemini and MCP calls with a turn-scoped context. It uses a dedicated loopback PostgreSQL database, and an independent read-only transaction cross-checks the profile, catalog facts, cart lines, approvals and persisted order. The profile and original input are the only source-case data sent into the application. Fixture policy, assertions and grades stay in the evaluator.
+
+Each finished attempt appends one sanitized JSONL record. A resumed or explicitly retried case gets a fresh account. Older attempts remain visible and the latest outcome determines case coverage and task success. Provider attempt, response and retry counters remain separate. Public evidence omits credentials, approval handles, free-form lookup strings and raw transcripts. See the [grading contract](docs/verification/phase-8-grading.md) and [verification report](docs/verification/phase-8/report.md).
+
 ## Deployment and limitations
 
 ```mermaid

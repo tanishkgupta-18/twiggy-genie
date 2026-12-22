@@ -420,7 +420,18 @@ npm.cmd --prefix frontend run typecheck
 npm.cmd --prefix frontend run build
 ```
 
-The implementation plan includes pytest for deterministic rules and integration against PostgreSQL, Inspector for real MCP discovery and ordering, and Playwright for desktop/mobile signup, streaming, cart, confirmation and tracking. Once implemented, the evaluation runner will exercise at least 25 original sample intents with Gemini and target all 40. It will save sanitized per-case evidence and score outcomes from cart/order state and approved interactions. See the evaluation methodology in [PLAN.md](PLAN.md).
+### Phase 8 official sample evaluation
+
+The runner submits the original 40 inputs to the live Gemini and LangGraph application over authenticated HTTP, with Genie using the official MCP client over Streamable HTTP. Each case gets a fresh account and conversation. A read-only PostgreSQL oracle verifies catalog eligibility, cart state, approvals and committed orders. The source file is pinned by SHA-256. Semantic judgments use documented catalog-based criteria. [Grading contract](docs/verification/phase-8-grading.md) · [Reproduction and walkthrough](docs/verification/phase-8/report.md)
+
+The audited baseline attempted **40 of 40** and passed **25 (62.5%)**, with 13 task failures, two terminal provider rate limits and zero executed violations. The audit corrected three preliminary passes for unlabeled cuisine alternatives. The observed run averaged **2.175 MCP calls** and **1.475 Gemini attempts** per case. Mean, median and p95 request latency were **7.06 s**, **5.35 s** and **20.53 s**. Gemini reported **34,009 input** and **6,263 output** tokens. Its estimated standard uncached list price was **$0.02586 USD**. Actual billing was not measured. [Baseline evidence](docs/verification/phase-8/phase8-baseline.jsonl) · [Baseline aggregate](docs/verification/phase-8/phase8-baseline.summary.json) · [Google rate card](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite#pricing)
+
+The full post-fix run completed **40 of 40** and passed **39 (97.5%)**, with zero executed violations and zero terminal provider errors. It averaged **2.80 MCP calls** and **1.425 Gemini attempts** per case. Mean, median and p95 request latency were **7.34 s**, **3.85 s** and **19.19 s**. Gemini reported **38,263 input** and **6,059 output** tokens, or **$0.02663 USD** in estimated uncached list price. Seven provider failures were recorded, five retries were observed, and 50 calls produced valid structured responses. The median first SSE delivery was **74 ms**. The [full post-fix evidence](docs/verification/phase-8/phase8-postfix.jsonl) and [aggregate](docs/verification/phase-8/phase8-postfix.summary.json) stay separate from the focused checkout rerun.
+
+All **seven checkout cases** passed the focused numbered-selection rerun, including the remaining full-run failure, Case 22. Five matching orders committed after approval, and two exact unavailable requests were handled without a substitution. [Checkout rerun](docs/verification/phase-8/phase8-checkout-recheck.jsonl) · [All 40 case comparisons](docs/verification/phase-8/case-comparison.csv)
+
+All **five cuisine cases** passed a separate rerun after the cuisine filter was made deterministic. The independent catalog check verified the five no-result responses. [Cuisine rerun](docs/verification/phase-8/phase8-cuisine-recheck.jsonl)
+The Pune paneer-biryani request and the missing Spice House 7 name stay in the original denominator. Their literal task behavior and unexercised high-value or injection condition are reported explicitly. Independent MCP, adversarial, semantic and browser checks are supplementary. [Case-by-case policy and known discrepancies](docs/verification/phase-8-grading.md)
 
 | Evidence | Current result |
 |---|---|
