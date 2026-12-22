@@ -122,12 +122,19 @@ class ToolServices:
     db: Session
     owner: UUID
     settings: Settings
+    channel: CheckoutChannel = CheckoutChannel.EXTERNAL
 
     def delivery(self) -> DeliveryPolicy:
         return DeliveryPolicy(self.settings)
 
     def carts(self) -> CartService:
-        return CartService(self.db, self.owner, self.delivery())
+        # For Genie, revision zero asserts that there is currently no active cart.
+        return CartService(
+            self.db,
+            self.owner,
+            self.delivery(),
+            allow_empty_version=self.channel is CheckoutChannel.GENIE,
+        )
 
     def checkout(self) -> CheckoutService:
         return CheckoutService(self.db, self.owner, self.settings, delivery=self.delivery())
@@ -280,6 +287,8 @@ def confirm_budget(services: ToolServices, command: BudgetArguments) -> CartSumm
 def acknowledge_high_value(
     services: ToolServices, command: HighValueArguments
 ) -> AcknowledgedResult:
+    if services.channel is not CheckoutChannel.EXTERNAL:
+        raise CommerceError(403, "APPROVAL_REQUIRED", "Use the authenticated approval surface")
     result = services.checkout().acknowledge_external_high_value(
         command.confirmation_id,
         acknowledged=command.acknowledged,
@@ -299,7 +308,13 @@ TOOLS = {
             "next cursor. Persist hard filters with set_cart_constraints before adding items.",
             SearchFilters,
             TypeAdapter(ToolSuccess[SearchResult] | ToolFailure),
-            lambda s, a: search_restaurants(s.db, s.owner, a, s.delivery()),
+            lambda s, a: search_restaurants(
+                s.db,
+                s.owner,
+                a,
+                s.delivery(),
+                use_active_cart_budget=s.channel is CheckoutChannel.GENIE,
+            ),
             read_only=True,
         ),
         register(
@@ -339,7 +354,7 @@ TOOLS = {
             "no order. Display it and get approval. The result flags orders above 200000 paise.",
             RequestModel,
             TypeAdapter(ToolSuccess[PreviewResponse] | ToolFailure),
-            lambda s, _: s.checkout().preview(channel=CheckoutChannel.EXTERNAL),
+            lambda s, _: s.checkout().preview(channel=s.channel),
         ),
         register(
             "place_order",
@@ -349,9 +364,7 @@ TOOLS = {
             "Returns the committed order snapshot and timeline.",
             Placement,
             TypeAdapter(ToolSuccess[OrderResponse] | ToolFailure),
-            lambda s, a: s.checkout().place_order(
-                a.confirmation_id, channel=CheckoutChannel.EXTERNAL
-            ),
+            lambda s, a: s.checkout().place_order(a.confirmation_id, channel=s.channel),
             destructive=True,
         ),
         register(

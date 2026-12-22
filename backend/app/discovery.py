@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.carts import CartService, effective_cart_budget
 from app.commerce_policy import (
     CommerceError,
     DeliveryPolicy,
@@ -59,6 +60,8 @@ def search_restaurants(
     owner: UUID,
     filters: SearchFilters,
     delivery: DeliveryPolicy,
+    *,
+    use_active_cart_budget: bool = False,
 ) -> SearchResult:
     profile = load_profile(db, owner)
     city = filters.city or profile.city
@@ -73,6 +76,11 @@ def search_restaurants(
         filters.budget * 100 - int(filters.strict_budget) if filters.budget is not None else None
     )
     budget = lower_limit(profile.budget_paise, request_cap)
+    if use_active_cart_budget:
+        # An approved cart override is a durable, owner-scoped fact.
+        cart = CartService(db, owner, delivery).active_cart()
+        if cart is not None:
+            budget = lower_limit(effective_cart_budget(profile, cart), request_cap)
     query = (
         select(Restaurant, Dish)
         .join(Dish, Dish.restaurant_id == Restaurant.id)

@@ -333,6 +333,114 @@ Authenticated server events are `turn_started`, `tool_started`, `tool_finished`,
 
 Plan a warm neutral palette with tomato accents, legible type and focus rings. Desktop uses navigation and conversation history, a central chat, and a persistent cart summary. Mobile uses an off-canvas history and cart sheet with a persistent cart/total affordance. Plan landing, signup, login, onboarding, profile/preferences, chat, order history, order tracking and settings. Chat includes suggested prompts, catalog cards with diet, allergy labels, spice, price and ETA, readable tool activity, quantity and remove controls, preview and explicit confirmation. Show loading skeletons, empty states, expired preview recovery, and accessible errors. Test screen-reader names, focus order and restore, reduced motion, contrast, keyboard operation, and desktop/mobile breakpoints in the rendered app.
 
+## Genie backend implementation
+
+The agent runs a short LangGraph state machine per accepted turn. PostgreSQL owns the conversation revision, messages, pending action, encrypted preview and SSE journal. A temporary LangGraph checkpoint is unnecessary because each turn is a bounded operation and a human decision starts a new authenticated turn. See [genie_workflow.py](backend/app/genie_workflow.py), [genie_store.py](backend/app/genie_store.py) and the [LangGraph Graph API](https://docs.langchain.com/oss/python/langgraph/use-graph-api).
+
+### Decision flow
+
+```mermaid
+flowchart TD
+    Load[Read authoritative cart through MCP] --> Route{Matched authenticated action?}
+    Route -->|Yes| Approval[Validate the pending action and record approval]
+    Route -->|Ordinary message| Parse[Gemini returns a typed intent]
+    Parse --> Validate[Validate limits and references]
+    Validate --> Execute[Discover, ask, edit, preview, or track]
+    Execute --> Reply[Emit verified cards and a grounded response]
+    Approval --> Reply
+```
+
+| Genie decision | Condition and result |
+|---|---|
+| Ask | Essential detail is missing, more than one candidate matches, or a phrase has no clear cart target. Save one clarification and ask one question. |
+| Recommend | Browse or discovery request. Intersect explicit limits with the profile and cart. Return up to five verified choices in service order. |
+| Act | A target is unique, selected by ordinal, or the user delegates selection. Use stable IDs and current cart version. Select the first eligible result under the service's deterministic ordering. |
+| Offer alternatives | Requested item or restaurant cannot honor the constraints. Return verified alternatives and ask for a choice before substitution. |
+| Refuse | An operation would violate a deterministic commerce policy or asks for unsupported authorization. Return a safe error and preserve existing cart lines. |
+| Request approval | Checkout yields a validated preview or the user requests a higher cart spend limit. Record the exact pending action and wait for a separate revision-bound request. |
+
+Genie uses the catalog's restaurant rating and ID order and each menu's price, prep and dish ID order. As a user names a dish, exact name matches take precedence over partial matches. Follow-ups resolve against saved recommendation order or the latest authoritative cart and last unambiguous dish ID. Genie uses atomic replacement for a swap. Relative spice limits filter the replacement. Applicable hard constraints are stored in conversation state and written through `set_cart_constraints` before the first or subsequent edit. Search calls themselves are read-only. Only an explicit approved budget action raises the effective cart limit. For Genie discovery, the same service recognizes an approved active cart ceiling.
+
+### Conversation and authorization state
+
+```mermaid
+stateDiagram-v2
+    [*] --> Ready
+    Ready --> Running: accept a revision and request ID
+    Running --> Ready: finish or ask a question
+    Running --> Preview: publish current preview
+    Running --> Budget: request budget approval
+    Preview --> HighValue: first approval above INR 2000
+    Preview --> Ready: approve ordinary order or decline
+    Preview --> Running: stale or expired preview
+    HighValue --> Ready: second approval or decline
+    HighValue --> Running: stale or expired preview
+    Budget --> Ready: approve the cart limit or decline
+```
+
+The web bearer authenticates the conversation owner. The controller mints a 120-second, session-bound `twiggy:genie-mcp` capability for each turn. This capability authorizes the existing MCP transport with checkout channel `genie`. It is unavailable from public token mint routes. Web session validity is checked at the MCP boundary on every call and before recording an approval. Gemini receives bounded structured context and a single utterance. It can propose intents, with no tool schemas, credentials, user IDs, addresses, or preview secrets in its context. Raw restaurant descriptions are omitted by the MCP server. Dish names and other remaining text fields are untrusted data. LangGraph tracing is disabled for this graph.
+
+```mermaid
+sequenceDiagram
+    participant User as Authenticated browser
+    participant Genie as Genie controller
+    participant MCP as SDK /mcp
+    participant PG as PostgreSQL
+    User->>Genie: Conversation turn with web bearer
+    Genie->>PG: Reserve owned conversation revision
+    Genie->>MCP: Bounded tool call with session-bound Genie capability
+    MCP->>PG: Validate identity and execute shared commerce service
+    PG-->>MCP: Authoritative result
+    MCP-->>Genie: Typed tool result
+    Genie-->>User: Sanitized progress and results
+```
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Genie
+    participant MCP
+    participant PG as Checkout service and PostgreSQL
+    User->>Genie: Order this
+    Genie->>MCP: preview_order
+    MCP->>PG: Lock and price current cart
+    MCP-->>Genie: Preview reference and raw handle
+    Genie-->>User: Exact snapshot and sanitized reference
+    User->>Genie: Separate matching action
+    Genie->>PG: Record ordinary human approval
+    opt Total above INR 2000
+        Genie-->>User: Request distinct high-value approval
+        User->>Genie: Second action with current revision
+        Genie->>PG: Record high-value approval
+    end
+    Genie->>MCP: place_order with protected handle
+    MCP->>PG: Revalidate, consume handle and commit order
+    Genie-->>User: Committed order and persisted timeline
+```
+
+The controller stores the raw handle as a Fernet ciphertext separate from message and context JSON. Ciphertext includes the conversation and preview identifiers for binding. Configure a private Fernet key or use the local domain-separated HKDF key derived from the application signing secret. Rotating either key invalidates pending handles encrypted with it. Checkout uses the existing profile, cart and confirmation lock ordering and approval tables. Budget approval uses the existing budget workflow and the checkout stages remain separate. A lost placement response can reconcile by owner and preview reference before a new preview can be offered.
+
+### Streaming lifecycle
+
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant API as Conversation API
+    participant Worker as Detached turn task
+    participant DB as PostgreSQL turn journal
+    Browser->>API: POST turn with stable turn_id
+    API->>DB: Reserve revision and persist turn_started
+    API->>Worker: Run bounded graph
+    API-->>Browser: SSE event 1
+    Worker->>DB: Persist progress, cards and terminal state
+    Browser-xAPI: Disconnect
+    Browser->>API: Replay same request and Last-Event-ID
+    API->>DB: Read existing journal after cursor
+    API-->>Browser: Remaining events, no duplicated worker
+```
+
+A per-conversation lease and request digest guard concurrent execution and retries. Check the goal state and cart or order before retrying after an interrupted process. Expired leases complete as interrupted turns. A newly accepted turn is required to execute work again. The model makes one logical proposal with at most two HTTP attempts. The controller limits actual MCP calls to twelve, retries eligible read-only calls once, and never retries a mutation automatically. Transactional claims derive from validated MCP outputs. SSE reports operation names, error codes, cards and terminal metrics. The final message is a grounded template rather than a stream of free-form model reasoning.
+
 ## Deployment and limitations
 
 ```mermaid

@@ -49,10 +49,18 @@ def effective_cart_budget(profile: Profile, cart: Cart) -> int | None:
 
 
 class CartService:
-    def __init__(self, db: Session, owner: UUID, delivery: DeliveryPolicy) -> None:
+    def __init__(
+        self,
+        db: Session,
+        owner: UUID,
+        delivery: DeliveryPolicy,
+        *,
+        allow_empty_version: bool = False,
+    ) -> None:
         self.db = db
         self.owner = owner
         self.delivery = delivery
+        self.allow_empty_version = allow_empty_version
 
     def active_cart(self, *, lock: bool = False) -> Cart | None:
         stmt = select(Cart).where(Cart.user_id == self.owner, Cart.status == "ACTIVE")
@@ -82,7 +90,11 @@ class CartService:
             current_version = cart.version if cart is not None else None
             if expected_version is not None and not (
                 expected_version == current_version
-                or (expected_version == 0 and last_version is None)
+                or (
+                    expected_version == 0
+                    and cart is None
+                    and (last_version is None or self.allow_empty_version)
+                )
             ):
                 raise CommerceError(
                     409,

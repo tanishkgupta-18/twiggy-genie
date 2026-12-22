@@ -25,9 +25,12 @@ class TokenPurpose(StrEnum):
     WEB = "web"
     EVALUATOR = "eval"
     EXTERNAL_MCP = "external_mcp"
+    GENIE = "genie"
 
     @property
     def audience(self) -> str:
+        if self is TokenPurpose.GENIE:
+            return "twiggy:genie-mcp"
         return "twiggy:web" if self is TokenPurpose.WEB else "twiggy:mcp"
 
 
@@ -75,6 +78,7 @@ def issue_token(
         TokenPurpose.WEB: settings.web_access_token_ttl_seconds,
         TokenPurpose.EVALUATOR: settings.eval_token_ttl_seconds,
         TokenPurpose.EXTERNAL_MCP: settings.mcp_token_ttl_seconds,
+        TokenPurpose.GENIE: 120,
     }[purpose]
     claims = {
         "sub": str(user_id),
@@ -145,11 +149,11 @@ def authenticate_principal(
     return user, identity
 
 
-def authenticate_mcp_owner(db: Session, settings: Settings, raw: str) -> UUID:
-    for purpose in (TokenPurpose.EVALUATOR, TokenPurpose.EXTERNAL_MCP):
+def authenticate_mcp_owner(db: Session, settings: Settings, raw: str) -> tuple[UUID, TokenPurpose]:
+    for purpose in (TokenPurpose.EVALUATOR, TokenPurpose.EXTERNAL_MCP, TokenPurpose.GENIE):
         try:
             user = authenticate_token(db, settings, raw, purpose)
         except TokenRejected:
             continue
-        return user.id
+        return user.id, purpose
     raise TokenRejected

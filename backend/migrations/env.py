@@ -3,8 +3,9 @@
 from alembic import context
 from sqlalchemy import Connection, create_engine, pool
 
+from app import order_models  # noqa: F401 - register order tables
 from app.config import Settings
-from app.order_models import Order
+from app.genie_models import Conversation
 
 
 def database_url() -> str:
@@ -18,7 +19,7 @@ def database_url() -> str:
 def migrate(connection: Connection) -> None:
     context.configure(
         connection=connection,
-        target_metadata=Order.metadata,
+        target_metadata=Conversation.metadata,
         compare_type=True,
     )
     with context.begin_transaction():
@@ -28,7 +29,7 @@ def migrate(connection: Connection) -> None:
 if context.is_offline_mode():
     context.configure(
         url=database_url(),
-        target_metadata=Order.metadata,
+        target_metadata=Conversation.metadata,
         literal_binds=True,
     )
     with context.begin_transaction():

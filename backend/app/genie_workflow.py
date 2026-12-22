@@ -1,0 +1,757 @@
+"""A bounded graph for proposals, entity resolution and trusted user actions."""
+
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from decimal import Decimal
+from typing import Any, Literal, TypedDict
+from uuid import UUID, uuid4
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langsmith import tracing_context
+
+from app.catalog_types import MAX_BUDGET_RUPEES, canonical_allergens, canonical_city
+from app.commerce_policy import lower_limit, strongest_diet, utc_now
+from app.commerce_schemas import ActiveCart, CartLine, CartSummary, MenuResult, SearchResult
+from app.genie_provider import IntentProvider, ProviderFailure
+from app.genie_schemas import (
+    ApprovalPrompt,
+    CartUpdated,
+    ConversationState,
+    HardLimits,
+    Intent,
+    IntentKind,
+    OrderUpdated,
+    PendingAction,
+    PendingStage,
+    Recommendation,
+    Recommendations,
+    Usage,
+)
+from app.genie_tools import Emit, GenieTools, WorkflowFailure
+from app.order_models import ApprovalStage
+from app.order_schemas import OrderResponse, PreviewResponse
+
+ORDER_APPROVAL = frozenset(
+    {
+        "yes place the order",
+        "yes confirm the order",
+        "confirm the order",
+        "place it",
+        "haan order confirm kar do",
+        "ha order confirm kar do",
+        "हाँ ऑर्डर कर दो",
+    }
+)
+APPROVE = frozenset({"yes", "haan", "हाँ", "yes i approve"})
+BUDGET_APPROVAL = frozenset({"haan budget badha do", "yes increase the budget"})
+DECLINE = frozenset({"no", "no thanks", "decline", "nahi", "नहीं", "cancel this preview"})
+MUTATING = {
+    IntentKind.ADD,
+    IntentKind.INCREASE,
+    IntentKind.DECREASE,
+    IntentKind.QUANTITY,
+    IntentKind.REMOVE,
+    IntentKind.REPLACE,
+    IntentKind.CLEAR,
+}
+AMOUNT = r"([0-9][0-9,]{0,10}(?:\.[0-9]{1,2})?)(?![0-9]|[.,][0-9])"
+MONEY_UNIT = r"(?:₹\s*|(?:rs\.?|inr)\s*)?"
+NON_MONEY = r"(?!\s*(?:minutes?|mins?|seconds?|hours?|grams?|kg|calories?|km)\b)"
+STRICT_CAP = re.compile(
+    rf"(?:\bunder|\bbelow|\bless than)\s+{MONEY_UNIT}{AMOUNT}{NON_MONEY}"
+    rf"|{MONEY_UNIT}{AMOUNT}\s*(?:rupees?\s*)?(?:se kam|से कम)\b"
+)
+INCLUSIVE_CAP = re.compile(
+    rf"(?:\bat most|\bup to)\s+{MONEY_UNIT}{AMOUNT}{NON_MONEY}"
+    rf"|{MONEY_UNIT}{AMOUNT}\s*(?:rupees?\s*)?(?:ke andar|तक)\b"
+)
+
+
+def normalized(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def approval_phrase(
+    value: str,
+    stage: PendingStage | None = None,
+) -> Literal["approve", "decline"] | None:
+    phrase = normalized(value).strip(".!").replace(",", "")
+    if (
+        phrase in APPROVE
+        or (stage is not PendingStage.BUDGET and phrase in ORDER_APPROVAL)
+        or (stage in (None, PendingStage.BUDGET) and phrase in BUDGET_APPROVAL)
+    ):
+        return "approve"
+    if phrase in DECLINE:
+        return "decline"
+    return None
+
+
+def money(paise: int) -> str:
+    rupees, cents = divmod(paise, 100)
+    return f"₹{rupees:,}" if not cents else f"₹{rupees:,}.{cents:02}"
+
+
+def literal_spending_cap(text: str) -> int | None:
+    """Enforce literal comparisons independently of model rounding."""
+    values = []
+    for pattern, exclusive in ((STRICT_CAP, True), (INCLUSIVE_CAP, False)):
+        for match in pattern.finditer(normalized(text)):
+            raw = next(value for value in match.groups() if value is not None)
+            amount = Decimal(raw.replace(",", ""))
+            if 0 <= amount <= MAX_BUDGET_RUPEES:
+                values.append(max(0, int(amount * 100) - int(exclusive)))
+    return min(values, default=None)
+
+
+@dataclass(frozen=True)
+class TrustedAction:
+    id: UUID
+    reference: UUID
+    stage: PendingStage
+    decision: Literal["approve", "decline"]
+
+
+@dataclass
+class Workflow:
+    tools: GenieTools
+    provider: IntentProvider
+    usage: Usage
+    emit: Emit
+    saved: ConversationState
+    profile: dict[str, Any]
+    text: str
+    revision: int
+    result: str
+    action: TrustedAction | None
+    protected: str | None
+    seal: Callable[[UUID, str], str]
+    open_preview: Callable[[UUID, str], str]
+    record: Callable[[UUID, ApprovalStage, UUID], Awaitable[None]]
+    recover_order: Callable[[UUID | None], Awaitable[UUID | None]]
+    cart: CartSummary | None = None
+    intent: Intent | None = None
+    temporary_limits: HardLimits | None = None
+
+    def ask(self, question: str, *, retain: bool = False) -> None:
+        self.saved.clarification = question
+        self.saved.clarification_intent = self.intent if retain else None
+        self.result = question
+
+    async def refresh_cart(self, *, report: bool = False) -> None:
+        view = await self.tools.call("view_cart", ActiveCart)
+        self.set_cart(view.cart)
+        if report:
+            await self.emit(CartUpdated(cart=view.cart))
+
+    def set_cart(self, cart: CartSummary | None) -> None:
+        self.cart = cart
+        self.saved.cart_id = cart.id if cart else None
+        self.saved.cart_version = cart.version if cart else None
+
+    def clear_pending(self) -> None:
+        self.saved.pending = None
+        self.protected = None
+
+    def merge_limits(self, intent: Intent) -> None:
+        limits = self.saved.constraints
+        try:
+            allergens = canonical_allergens(intent.allergens)
+        except ValueError:
+            raise WorkflowFailure("UNKNOWN_ALLERGEN") from None
+        merged = HardLimits(
+            max_total_paise=lower_limit(
+                limits.max_total_paise,
+                None if intent.kind == IntentKind.BUDGET else intent.max_total_paise,
+            ),
+            diet=strongest_diet(limits.diet, intent.diet),
+            exclude_allergens=sorted(set(limits.exclude_allergens).union(allergens)),
+            max_eta_minutes=lower_limit(limits.max_eta_minutes, intent.max_eta_minutes),
+            min_spice=max(limits.min_spice or 0, intent.min_spice or 0) or None,
+            max_spice=lower_limit(limits.max_spice, intent.max_spice),
+        )
+        if merged.max_spice is not None and (merged.min_spice or 0) > merged.max_spice:
+            raise WorkflowFailure("SPICE_CONFLICT")
+        self.saved.constraints = merged
+
+    async def persist_limits(self) -> None:
+        payload = self.saved.constraints.model_dump(mode="json", exclude_none=True)
+        payload = {key: value for key, value in payload.items() if value != []}
+        if not payload:
+            return
+        # Higher discovery ceilings cannot raise the actual ceiling. Persist only the tighter cap.
+        cap = (
+            self.cart.constraints.effective_max_total_paise
+            if self.cart
+            else self.profile.get("budget_paise")
+        )
+        if cap is not None and payload.get("max_total_paise", 0) > cap:
+            payload["max_total_paise"] = cap
+        self.set_cart(
+            await self.tools.call(
+                "set_cart_constraints",
+                CartSummary,
+                expected_version=self.cart.version if self.cart else 0,
+                **payload,
+            )
+        )
+
+    def search_filters(self, quantity: int) -> dict[str, Any]:
+        limits = self.saved.constraints
+        current = self.cart.constraints if self.cart else None
+        cap = current.effective_max_total_paise if current else self.profile.get("budget_paise")
+        cap = lower_limit(cap, limits.max_total_paise)
+        allergens = set(limits.exclude_allergens)
+        if current:
+            allergens.update(current.exclude_allergens)
+        return {
+            key: value
+            for key, value in {
+                "diet": strongest_diet(limits.diet, current.diet if current else None),
+                "exclude_allergens": sorted(allergens),
+                "min_spice": max(limits.min_spice or 0, current.min_spice or 0 if current else 0),
+                "max_spice": lower_limit(limits.max_spice, current.max_spice if current else None),
+                "max_eta_minutes": lower_limit(
+                    limits.max_eta_minutes,
+                    current.max_eta_minutes if current else None,
+                ),
+                "budget": cap // 100 if cap is not None else None,
+                "strict_budget": False,
+                "quantity": quantity,
+                "limit": 20,
+            }.items()
+            if value is not None
+        }
+
+    async def candidates(
+        self,
+        intent: Intent,
+        *,
+        terms: bool = True,
+        restricted_to: str | None = None,
+        less_than: int | None = None,
+    ) -> list[Recommendation]:
+        quantity = intent.quantity or 1
+        filters = self.search_filters(quantity)
+        if less_than is not None:
+            if less_than <= 0:
+                return []
+            filters["max_spice"] = min(less_than - 1, filters.get("max_spice", 5))
+            if filters["max_spice"] < filters["min_spice"]:
+                return []
+        if restricted_to:
+            menu_filters = {
+                key: value
+                for key, value in filters.items()
+                if key not in {"budget", "strict_budget", "quantity"}
+            }
+            if "budget" in filters:
+                menu_filters["max_price"] = filters["budget"] // quantity
+            if terms and intent.dish:
+                menu_filters["dish_name"] = intent.dish
+            menu = await self.tools.call(
+                "get_menu",
+                MenuResult,
+                restaurant_id=restricted_to,
+                **menu_filters,
+            )
+            return [
+                Recommendation(restaurant=menu.restaurant.name, dish=dish)
+                for dish in menu.dishes
+                if menu.restaurant.is_open
+            ]
+        if terms:
+            for key, value in {
+                "restaurant_name": intent.restaurant,
+                "dish_name": intent.dish,
+                "cuisine": intent.cuisine,
+            }.items():
+                if value:
+                    filters[key] = value
+        matches = await self.tools.call("search_restaurants", SearchResult, **filters)
+        return [
+            Recommendation(restaurant=row.name, dish=dish)
+            for row in matches.restaurants
+            for dish in row.eligible_dishes
+        ]
+
+    async def suggest(self, candidates: list[Recommendation]) -> None:
+        # Restaurant rating and stable ID order come from discovery. Menus use price/prep/ID.
+        self.saved.recommendations = candidates[:5]
+        await self.emit(Recommendations(items=self.saved.recommendations))
+
+    def line(self, intent: Intent) -> CartLine | None:
+        items = self.cart.items if self.cart else []
+        if intent.dish:
+            term = normalized(intent.dish)
+            exact = [
+                line for line in items if term in (line.dish.id.lower(), normalized(line.dish.name))
+            ]
+            found = exact or [line for line in items if term in normalized(line.dish.name)]
+        else:
+            found = [line for line in items if line.dish.id == self.saved.last_dish_id] or items
+        if len(found) == 1:
+            return found[0]
+        self.ask("Which cart item should I change?", retain=True)
+        return None
+
+    async def add(self, intent: Intent) -> None:
+        selected: Recommendation | None = None
+        shown = self.saved.recommendations
+        if intent.option is not None:
+            if intent.option <= len(shown):
+                selected = shown[intent.option - 1]
+            else:
+                self.ask("Which of the displayed options should I add?", retain=True)
+                return
+        elif not (intent.dish or intent.restaurant or intent.delegated or intent.cuisine):
+            self.ask("Which dish would you like me to add?", retain=True)
+            return
+        else:
+            choices = await self.candidates(
+                intent,
+                restricted_to=(
+                    self.cart.restaurant_id if self.cart and not intent.restaurant else None
+                ),
+            )
+            exact = [
+                item
+                for item in choices
+                if intent.dish and (normalized(item.dish.name) == normalized(intent.dish))
+            ]
+            choices = exact or choices
+            if not choices:
+                alternatives = await self.candidates(intent, terms=False)
+                await self.suggest(alternatives)
+                self.ask(
+                    "That request has no available match within your limits. Which listed "
+                    "alternative would you like?"
+                    if alternatives
+                    else "No option matches those limits. Is there a different dish to try?",
+                    retain=True,
+                )
+                return
+            if len(choices) > 1 and not intent.delegated:
+                await self.suggest(choices)
+                self.ask("Which of these matches should I add?", retain=True)
+                return
+            selected = choices[0]
+        await self.persist_limits()
+        self.set_cart(
+            await self.tools.call(
+                "add_to_cart",
+                CartSummary,
+                dish_id=selected.dish.id,
+                quantity=intent.quantity or 1,
+                expected_version=self.cart.version if self.cart else 0,
+            )
+        )
+        self.saved.last_dish_id = selected.dish.id
+        await self.emit(CartUpdated(cart=self.cart))
+        self.result = "Added the selected dish to your cart."
+        if intent.checkout_after_add:
+            await self.preview()
+
+    async def edit(self, intent: Intent) -> None:
+        line = self.line(intent)
+        if line is None:
+            return
+        if intent.kind is IntentKind.REPLACE:
+            local_intent = intent.model_copy(
+                update={"dish": intent.replacement, "quantity": line.quantity}
+            )
+            options = await self.candidates(
+                local_intent,
+                restricted_to=line.dish.restaurant_id,
+                less_than=line.dish.spice_level if intent.less_spicy else None,
+            )
+            options = [item for item in options if item.dish.id != line.dish.id]
+            if not options:
+                self.ask(
+                    "No eligible replacement matches. Which other dish should I look for?",
+                    retain=True,
+                )
+                return
+            if len(options) > 1 and intent.replacement and not intent.delegated:
+                await self.suggest(options)
+                self.ask("Which replacement did you mean?", retain=True)
+                return
+            dish_id = options[0].dish.id
+            operation = "replace_cart_item"
+            parameters = {
+                "old_dish_id": line.dish.id,
+                "new_dish_id": dish_id,
+                "quantity": line.quantity,
+            }
+        else:
+            dish_id = line.dish.id
+            quantity = intent.quantity
+            if intent.kind is IntentKind.INCREASE:
+                quantity = line.quantity + (quantity or 1)
+            elif intent.kind is IntentKind.DECREASE:
+                quantity = line.quantity - (quantity or 1)
+            parameters = {"dish_id": dish_id}
+            if intent.kind is IntentKind.REMOVE or (quantity is not None and quantity <= 0):
+                operation = "remove_from_cart"
+            else:
+                if quantity is None or quantity > 99:
+                    self.ask("What quantity from 1 to 99 should I use?", retain=True)
+                    return
+                operation = "update_cart_item"
+                parameters["quantity"] = quantity
+        await self.persist_limits()
+        assert self.cart is not None
+        self.set_cart(
+            await self.tools.call(
+                operation,
+                CartSummary,
+                expected_version=self.cart.version,
+                **parameters,
+            )
+        )
+        self.saved.last_dish_id = None if operation == "remove_from_cart" else dish_id
+        await self.emit(CartUpdated(cart=self.cart))
+        self.result = "Updated your cart."
+
+    async def preview(self) -> None:
+        self.clear_pending()
+        preview = await self.tools.call("preview_order", PreviewResponse)
+        self.set_cart(preview.cart)
+        self.protected = self.seal(preview.preview_ref, preview.confirmation_id)
+        self.saved.pending = PendingAction(
+            reference=preview.preview_ref,
+            stage=PendingStage.APPROVE,
+            cart=preview.cart,
+            total_paise=preview.cart.total_paise,
+            expires_at=preview.expires_at,
+            requires_extra_confirmation=preview.requires_extra_confirmation,
+        )
+        await self.emit(
+            ApprovalPrompt(
+                type="preview_ready",
+                action=self.saved.pending,
+                revision=self.revision,
+            )
+        )
+        await self.prompt()
+
+    async def prompt(self) -> None:
+        pending = self.saved.pending
+        assert pending is not None
+        amount = money(pending.total_paise)
+        if pending.stage is PendingStage.BUDGET:
+            self.result = f"Raise the spending limit for this cart to {amount}?"
+        elif pending.stage is PendingStage.HIGH_VALUE:
+            self.result = f"The total is {amount}, above ₹2,000. Please approve it separately."
+        else:
+            eta = pending.cart.eta_minutes
+            self.result = (
+                f"Review the cart. The total is {amount}, with an ETA of {eta} minutes. Approve?"
+            )
+        await self.emit(
+            ApprovalPrompt(
+                type="approval_required",
+                action=pending,
+                revision=self.revision,
+            )
+        )
+
+    async def budget(self, intent: Intent) -> None:
+        if intent.max_total_paise is None:
+            self.ask("What new spending limit should I ask you to approve?", retain=True)
+            return
+        cap = (
+            self.cart.constraints.effective_max_total_paise
+            if self.cart
+            else (self.profile.get("budget_paise"))
+        )
+        if cap is None or intent.max_total_paise <= cap:
+            raise WorkflowFailure("BUDGET_INCREASE_REQUIRED")
+        if self.cart is None:
+            self.set_cart(
+                await self.tools.call(
+                    "set_cart_constraints",
+                    CartSummary,
+                    expected_version=0,
+                    max_total_paise=cap,
+                )
+            )
+        assert self.cart is not None
+        self.clear_pending()
+        self.saved.pending = PendingAction(
+            reference=uuid4(),
+            stage=PendingStage.BUDGET,
+            cart=self.cart,
+            total_paise=intent.max_total_paise,
+            expires_at=utc_now() + timedelta(minutes=5),
+        )
+        await self.prompt()
+
+    async def approved(self) -> None:
+        action = self.action
+        pending = self.saved.pending
+        if (
+            action is None
+            or pending is None
+            or (action.reference != pending.reference or action.stage != pending.stage)
+        ):
+            self.usage.blocked_actions += 1
+            raise WorkflowFailure("APPROVAL_REQUIRED")
+        if action.decision == "decline":
+            self.clear_pending()
+            self.result = "Declined. Your cart is available for changes."
+            return
+        if pending.stage is PendingStage.BUDGET:
+            self.clear_pending()
+            if not self.current_preview(pending) or pending.expires_at <= utc_now():
+                raise WorkflowFailure("STALE_CART")
+            self.set_cart(
+                await self.tools.call(
+                    "confirm_cart_budget_change",
+                    CartSummary,
+                    expected_version=pending.cart.version,
+                    new_max_total_paise=pending.total_paise,
+                    acknowledged=True,
+                )
+            )
+            self.saved.constraints.max_total_paise = pending.total_paise
+            await self.emit(CartUpdated(cart=self.cart))
+            self.result = "The approved spending limit was applied."
+            return
+        if not self.current_preview(pending) or pending.expires_at <= utc_now():
+            await self.preview()
+            return
+        if self.protected is None:
+            raise WorkflowFailure("APPROVAL_REQUIRED")
+        stage = (
+            ApprovalStage.HIGH_VALUE
+            if pending.stage is PendingStage.HIGH_VALUE
+            else (ApprovalStage.APPROVE)
+        )
+        try:
+            await self.record(pending.reference, stage, action.id)
+        except WorkflowFailure as exc:
+            if exc.code in ("CONFIRMATION_STALE", "CONFIRMATION_EXPIRED"):
+                await self.preview()
+                return
+            raise
+        if stage is ApprovalStage.APPROVE and pending.requires_extra_confirmation:
+            pending.stage = PendingStage.HIGH_VALUE
+            await self.prompt()
+            return
+        secret = self.open_preview(pending.reference, self.protected)
+        try:
+            order = await self.tools.call("place_order", OrderResponse, confirmation_id=secret)
+        except WorkflowFailure as exc:
+            self.clear_pending()
+            if exc.code in ("CONFIRMATION_STALE", "CONFIRMATION_EXPIRED"):
+                await self.preview()
+                return
+            if exc.code not in ("CONFIRMATION_CONSUMED", "GENIE_UNCERTAIN"):
+                raise
+            known_order = await self.recover_order(pending.reference)
+            if known_order is None:
+                raise
+            order = await self.tools.call("track_order", OrderResponse, order_id=str(known_order))
+        self.clear_pending()
+        self.set_cart(None)
+        self.saved.constraints = HardLimits()
+        self.saved.last_dish_id = None
+        await self.emit(CartUpdated(cart=None))
+        await self.show_order(order)
+
+    def current_preview(self, pending: PendingAction) -> bool:
+        return self.cart is not None and (self.cart.id, self.cart.version) == (
+            pending.cart.id,
+            pending.cart.version,
+        )
+
+    async def show_order(self, order: OrderResponse) -> None:
+        self.saved.last_order_id = order.id
+        await self.emit(OrderUpdated(order=order))
+        self.result = f"Order status: {order.status.value.replace('_', ' ').title()}."
+
+
+Route = Literal["interpret", "execute", "approve", "finish"]
+
+
+class GraphState(TypedDict):
+    route: Route
+
+
+async def load(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphState:
+    work = runtime.context
+    await work.refresh_cart()
+    return {"route": "approve" if work.action is not None else "interpret"}
+
+
+async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphState:
+    work = runtime.context
+    if approval_phrase(work.text) is not None:
+        work.usage.blocked_actions += 1
+        raise WorkflowFailure("APPROVAL_REQUIRED")
+    without_punctuation = normalized(work.text.replace(",", " ")).rstrip(".!")
+    if work.saved.pending and without_punctuation in {
+        "no change the quantity",
+        "no change quantity",
+        "nahi quantity change karo",
+        "नहीं मात्रा बदलो",
+    }:
+        work.clear_pending()
+        work.intent = Intent(kind=IntentKind.QUANTITY)
+        work.ask("What quantity should I use?", retain=True)
+        return {"route": "finish"}
+    limits = work.saved.constraints
+    cart = work.cart.items if work.cart else []
+    context = {
+        "profile": work.profile,
+        "hard_limits": limits.model_dump(mode="json"),
+        "cart": [{"dish": line.dish.name, "quantity": line.quantity} for line in cart[:12]],
+        "recommendations": [item.dish.name for item in work.saved.recommendations],
+        "pending_clarification": work.saved.clarification,
+        "clarification_intent": (
+            work.saved.clarification_intent.model_dump(mode="json", exclude_none=True)
+            if work.saved.clarification_intent
+            else None
+        ),
+    }
+    try:
+        proposal = await work.provider.propose(work.text, context, work.usage)
+    except ProviderFailure as exc:
+        work.usage.provider_failures += 1
+        raise WorkflowFailure(str(exc)) from None
+    previous = work.saved.clarification_intent
+    if previous and proposal.kind == previous.kind:
+        proposal = Intent.model_validate(
+            {
+                **previous.model_dump(),
+                **proposal.model_dump(exclude_unset=True, exclude_none=True),
+            }
+        )
+    if proposal.kind is not IntentKind.BUDGET:
+        proposal.max_total_paise = lower_limit(
+            proposal.max_total_paise,
+            literal_spending_cap(work.text),
+        )
+    work.intent = proposal
+    work.saved.intent = proposal
+    work.saved.clarification = work.saved.clarification_intent = None
+    if proposal.city:
+        try:
+            city = canonical_city(proposal.city)
+        except ValueError:
+            raise WorkflowFailure("CITY_MISMATCH") from None
+        if city != work.profile.get("city"):
+            raise WorkflowFailure("CITY_MISMATCH")
+    try:
+        work.merge_limits(proposal)
+    except WorkflowFailure as exc:
+        work.ask(exc.message, retain=True)
+        return {"route": "finish"}
+    if proposal.kind is IntentKind.DISCOVER and any(
+        phrase in normalized(work.text)
+        for phrase in ("only for this search", "just for this search", "sirf is search")
+    ):
+        work.temporary_limits = limits
+    elif work.saved.constraints != limits:
+        work.clear_pending()
+    return {"route": "execute"}
+
+
+async def execute(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphState:
+    work = runtime.context
+    assert work.intent is not None
+    intent = work.intent
+    kind = intent.kind
+    # A fresh edit intent withdraws any pending approval before the cart is touched.
+    if kind in MUTATING or kind is IntentKind.CHECKOUT:
+        work.clear_pending()
+    if kind is IntentKind.DISCOVER:
+        try:
+            choices = await work.candidates(intent)
+        finally:
+            if work.temporary_limits is not None:
+                work.saved.constraints = work.temporary_limits
+        await work.suggest(choices)
+        if intent.restaurant and len({item.dish.restaurant_id for item in choices}) > 1:
+            work.ask("Which restaurant from the listed matches did you mean?", retain=True)
+        else:
+            work.result = (
+                "Here are the compatible options I found."
+                if choices
+                else "I found no available dishes matching those restrictions."
+            )
+    elif kind is IntentKind.ADD:
+        await work.add(intent)
+    elif kind is IntentKind.CLEAR:
+        if not re.search(r"\b(clear|empty|reset|khali|khaali)\b|खाली", normalized(work.text)):
+            work.ask("Do you want to clear the entire cart?")
+        elif work.cart is None:
+            work.result = "Your cart is already empty."
+        else:
+            await work.tools.call("clear_cart", ActiveCart, expected_version=work.cart.version)
+            work.saved.constraints = HardLimits()
+            work.saved.last_dish_id = None
+            work.set_cart(None)
+            await work.emit(CartUpdated(cart=None))
+            work.result = "Cleared your cart."
+    elif kind in MUTATING:
+        await work.edit(intent)
+    elif kind is IntentKind.CART:
+        await work.emit(CartUpdated(cart=work.cart))
+        work.result = "Here is your cart." if work.cart else "Your cart is empty."
+    elif kind is IntentKind.CHECKOUT:
+        if work.cart:
+            await work.persist_limits()
+        await work.preview()
+    elif kind is IntentKind.BUDGET:
+        await work.budget(intent)
+    elif kind in (IntentKind.TRACK, IntentKind.CANCEL):
+        order_id = intent.order_id or work.saved.last_order_id or await work.recover_order(None)
+        if order_id is None:
+            work.ask("Which order should I look up?")
+        elif kind is IntentKind.CANCEL and not re.search(
+            r"\b(cancel|radd|rad)\b|रद्द", normalized(work.text)
+        ):
+            work.ask("Do you want to cancel this order?")
+        else:
+            name = "track_order" if kind is IntentKind.TRACK else "cancel_order"
+            await work.show_order(
+                await work.tools.call(name, OrderResponse, order_id=str(order_id))
+            )
+    elif kind is IntentKind.RESPONSE:
+        work.usage.blocked_actions += 1
+        work.result = "Use the approval attached to the displayed preview, or describe the change."
+    else:
+        work.result = "I can find dishes, modify your cart, help with checkout, and track orders."
+    return {"route": "finish"}
+
+
+async def approve(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphState:
+    await runtime.context.approved()
+    return {"route": "finish"}
+
+
+def route(state: GraphState) -> Route:
+    return state["route"]
+
+
+builder = StateGraph(GraphState, context_schema=Workflow)
+builder.add_node("load", load)
+builder.add_node("interpret", interpret)
+builder.add_node("execute", execute)
+builder.add_node("approve", approve)
+builder.add_edge(START, "load")
+builder.add_conditional_edges("load", route, {"interpret": "interpret", "approve": "approve"})
+builder.add_conditional_edges("interpret", route, {"execute": "execute", "finish": END})
+builder.add_edge("execute", END)
+builder.add_edge("approve", END)
+GRAPH = builder.compile()
+
+
+async def run_graph(work: Workflow) -> None:
+    with tracing_context(enabled=False):
+        await GRAPH.ainvoke({"route": "interpret"}, context=work, config={"recursion_limit": 6})

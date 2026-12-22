@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     mcp_statement_timeout_seconds: float = Field(default=15.0, ge=0.001, le=60)
     allowed_mcp_hosts: str = "127.0.0.1:*,localhost:*,[::1]:*"
     allowed_mcp_origins: str = "http://localhost:6274,http://127.0.0.1:6274"
+    mcp_internal_url: str = "http://127.0.0.1:8000/mcp"
+    llm_provider: Literal["gemini"] = "gemini"
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_temperature: float | None = Field(default=None, ge=0, le=2)
+    gemini_timeout_seconds: float = Field(default=12.0, ge=1, le=25)
+    genie_preview_encryption_key: SecretStr | None = None
+    genie_turn_timeout_seconds: float = Field(default=45.0, ge=5, le=90)
     eval_token_enabled: bool = False
     eval_token_limit_per_ip_per_minute: int = Field(default=30, gt=0)
     eval_token_limit_global_per_minute: int = Field(default=180, gt=0)
@@ -51,6 +59,11 @@ class Settings(BaseSettings):
     order_prepare_seconds: int = Field(default=30, ge=2, le=1200)
     order_simulator_enabled: bool = True
     order_tick_seconds: float = Field(default=1.0, ge=0.05, le=60)
+
+    @field_validator("gemini_model", mode="before")
+    @classmethod
+    def gemini_model_id(cls, value: object) -> object:
+        return "gemini-3.5-flash-lite" if value == "model_id_here" else value
 
     @model_validator(mode="after")
     def check_service_clock(self) -> "Settings":

@@ -1,0 +1,207 @@
+"""Typed turn proposals, persisted context and public conversation events."""
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+from app.account_schemas import AllergenList, RequestModel
+from app.catalog_types import MAX_BUDGET_RUPEES, Diet
+from app.commerce_schemas import CartSummary, DishSummary
+from app.order_schemas import OrderResponse
+
+
+class IntentKind(StrEnum):
+    DISCOVER = "discover"
+    ADD = "add"
+    INCREASE = "increase"
+    DECREASE = "decrease"
+    QUANTITY = "quantity"
+    REMOVE = "remove"
+    REPLACE = "replace"
+    CLEAR = "clear"
+    CART = "cart"
+    CHECKOUT = "checkout"
+    BUDGET = "budget"
+    TRACK = "track"
+    CANCEL = "cancel"
+    RESPONSE = "pending_response"
+    GENERAL = "general"
+
+
+class Intent(RequestModel):
+    kind: IntentKind
+    city: str | None = Field(default=None, max_length=32)
+    restaurant: str | None = Field(default=None, max_length=120)
+    dish: str | None = Field(default=None, max_length=120)
+    replacement: str | None = Field(default=None, max_length=120)
+    cuisine: str | None = Field(default=None, max_length=80)
+    diet: Diet | None = None
+    allergens: AllergenList = Field(default_factory=list)
+    max_total_paise: int | None = Field(default=None, ge=0, le=MAX_BUDGET_RUPEES * 100)
+    quantity: int | None = Field(default=None, ge=1, le=99)
+    min_spice: int | None = Field(default=None, ge=0, le=5)
+    max_spice: int | None = Field(default=None, ge=0, le=5)
+    max_eta_minutes: int | None = Field(default=None, ge=1, le=100000)
+    option: int | None = Field(default=None, ge=1, le=5)
+    less_spicy: bool = False
+    delegated: bool = False
+    checkout_after_add: bool = False
+    order_id: UUID | None = None
+
+
+class HardLimits(BaseModel):
+    max_total_paise: int | None = None
+    diet: Diet | None = None
+    exclude_allergens: list[str] = Field(default_factory=list)
+    max_eta_minutes: int | None = None
+    min_spice: int | None = None
+    max_spice: int | None = None
+
+
+class Recommendation(BaseModel):
+    restaurant: str
+    dish: DishSummary
+
+
+class PendingStage(StrEnum):
+    APPROVE = "approve"
+    HIGH_VALUE = "high_value"
+    BUDGET = "budget"
+
+
+class PendingAction(BaseModel):
+    reference: UUID
+    stage: PendingStage
+    cart: CartSummary
+    total_paise: int
+    expires_at: datetime
+    requires_extra_confirmation: bool = False
+
+
+class ConversationState(BaseModel):
+    intent: Intent | None = None
+    constraints: HardLimits = Field(default_factory=HardLimits)
+    recommendations: list[Recommendation] = Field(default_factory=list)
+    last_dish_id: str | None = None
+    last_order_id: UUID | None = None
+    cart_id: UUID | None = None
+    cart_version: int | None = None
+    clarification: str | None = None
+    clarification_intent: Intent | None = None
+    pending: PendingAction | None = None
+    error_code: str | None = None
+
+
+class TurnRequest(RequestModel):
+    turn_id: UUID
+    text: str = Field(min_length=1, max_length=1600)
+    expected_revision: int | None = Field(default=None, ge=0)
+    preview_ref: UUID | None = None
+
+
+class ActionRequest(RequestModel):
+    action_id: UUID
+    expected_revision: int = Field(ge=0)
+    preview_ref: UUID
+    stage: PendingStage
+    decision: Literal["approve", "decline"]
+
+
+class Message(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str
+
+
+class ConversationSummary(BaseModel):
+    id: UUID
+    revision: int
+    updated_at: datetime
+
+
+class ConversationDetail(ConversationSummary):
+    messages: list[Message]
+    state: ConversationState
+    active_turn_id: UUID | None = None
+
+
+class Usage(BaseModel):
+    model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    thinking_tokens: int = 0
+    model_ms: int = 0
+    tool_calls: int = 0
+    tool_ms: int = 0
+    elapsed_ms: int = 0
+    first_event_ms: int | None = None
+    provider_failures: int = 0
+    tool_failures: int = 0
+    blocked_actions: int = 0
+
+
+class Started(BaseModel):
+    type: Literal["turn_started"] = "turn_started"
+    turn_id: UUID
+
+
+class ToolActivity(BaseModel):
+    type: Literal["tool_started", "tool_finished"]
+    operation: str
+    status: Literal["running", "ok", "error"]
+    code: str | None = None
+    elapsed_ms: int | None = None
+
+
+class MessageDelta(BaseModel):
+    type: Literal["message_delta"] = "message_delta"
+    text: str
+
+
+class Recommendations(BaseModel):
+    type: Literal["recommendations"] = "recommendations"
+    items: list[Recommendation]
+
+
+class CartUpdated(BaseModel):
+    type: Literal["cart_updated"] = "cart_updated"
+    cart: CartSummary | None
+
+
+class ApprovalPrompt(BaseModel):
+    type: Literal["preview_ready", "approval_required"]
+    action: PendingAction
+    revision: int
+
+
+class OrderUpdated(BaseModel):
+    type: Literal["order_updated"] = "order_updated"
+    order: OrderResponse
+
+
+class TurnError(BaseModel):
+    type: Literal["turn_error"] = "turn_error"
+    code: str
+    message: str
+
+
+class Finished(BaseModel):
+    type: Literal["turn_finished"] = "turn_finished"
+    revision: int
+    metrics: Usage
+
+
+TurnEvent = Annotated[
+    Started
+    | ToolActivity
+    | MessageDelta
+    | Recommendations
+    | CartUpdated
+    | ApprovalPrompt
+    | OrderUpdated
+    | TurnError
+    | Finished,
+    Field(discriminator="type"),
+]

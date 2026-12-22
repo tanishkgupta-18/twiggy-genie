@@ -29,6 +29,7 @@ from sqlalchemy.pool import QueuePool
 from test_commerce import catalog as catalog
 
 from app.config import REPOSITORY_ROOT, Settings
+from app.genie_provider import IntentProvider
 from app.main import create_app
 from app.mcp_client import open_mcp_client
 from app.models import Cart, Dish, Profile, Restaurant, User
@@ -75,7 +76,12 @@ class Live:
 
 
 @contextmanager
-def serve(engine: Engine, at: time = time(20)) -> Iterator[Live]:
+def serve(
+    engine: Engine,
+    at: time = time(20),
+    *,
+    provider: IntentProvider | None = None,
+) -> Iterator[Live]:
     config = Settings(
         app_env="test",
         database_url=SecretStr(engine.url.render_as_string(hide_password=False)),
@@ -87,11 +93,12 @@ def serve(engine: Engine, at: time = time(20)) -> Iterator[Live]:
         order_accept_seconds=120,
         order_prepare_seconds=240,
     )
-    app = create_app(config)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
+        config = config.model_copy(update={"mcp_internal_url": base + "/mcp"})
+        app = create_app(config, intent_provider=provider)
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", access_log=False, ws="none")
         )

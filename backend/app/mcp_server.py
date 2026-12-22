@@ -25,7 +25,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings
 from app.mcp_tools import TOOLS, RegisteredTool, ToolServices, failure
-from app.security import TokenRejected, authenticate_mcp_owner
+from app.order_models import CheckoutChannel
+from app.security import TokenPurpose, TokenRejected, authenticate_mcp_owner
 
 MCP_PATH = "/mcp"
 MCP_OWNER = "twiggy_verified_mcp_owner"
@@ -47,7 +48,7 @@ def _apply_db_timeout(db: Session, settings: Settings) -> None:
     )
 
 
-def _authenticate(engine: Engine, settings: Settings, token: str) -> UUID:
+def _authenticate(engine: Engine, settings: Settings, token: str) -> tuple[UUID, TokenPurpose]:
     with Session(engine) as db:
         _apply_db_timeout(db, settings)
         return authenticate_mcp_owner(db, settings, token)
@@ -56,13 +57,17 @@ def _authenticate(engine: Engine, settings: Settings, token: str) -> UUID:
 def _invoke(
     engine: Engine,
     settings: Settings,
-    owner: UUID,
+    principal: tuple[UUID, TokenPurpose],
     tool: RegisteredTool,
     arguments: dict[str, object],
 ) -> CallToolResult:
     with Session(engine) as db:
         _apply_db_timeout(db, settings)
-        return tool.invoke(ToolServices(db, owner, settings), arguments)
+        owner, purpose = principal
+        channel = (
+            CheckoutChannel.GENIE if purpose is TokenPurpose.GENIE else CheckoutChannel.EXTERNAL
+        )
+        return tool.invoke(ToolServices(db, owner, settings, channel), arguments)
 
 
 def create_mcp_runtime(settings: Settings, engine: Engine | None) -> MCPRuntime:
@@ -82,13 +87,18 @@ def create_mcp_runtime(settings: Settings, engine: Engine | None) -> MCPRuntime:
             raise MCPError(INVALID_PARAMS, "Unknown tool")
         request = ctx.request
         owner = getattr(request.state, MCP_OWNER, None) if isinstance(request, Request) else None
-        if not isinstance(owner, UUID):
+        if not isinstance(owner, tuple) or not isinstance(owner[0], UUID):
             return failure("AUTHENTICATION_REQUIRED", "A verified MCP principal is required")
         if engine is None:
             return failure("SERVICE_UNAVAILABLE", "Database operation unavailable")
         try:
             return await run_in_threadpool(
-                _invoke, engine, settings, owner, tool, params.arguments or {}
+                _invoke,
+                engine,
+                settings,
+                cast(tuple[UUID, TokenPurpose], owner),
+                tool,
+                params.arguments or {},
             )
         except SQLAlchemyError:
             return failure("SERVICE_UNAVAILABLE", "Database operation unavailable")

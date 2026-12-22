@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-Twiggy Genie is an AI food-ordering project for the India AI Open. The commerce backend serves a seeded restaurant catalog, carts and simulated orders through REST and authenticated MCP. The planned Genie web assistant will use the same MCP tools for discovery, cart revisions, checkout and tracking.
+Twiggy Genie is an AI food-ordering project for the India AI Open. The commerce backend serves a seeded restaurant catalog, carts and simulated orders through REST and authenticated MCP. Genie's conversation backend uses the same MCP tools for discovery, cart revisions, checkout and tracking. The chat UI is the next phase.
 
 **Current status:** Phase 4 adds explicit budget approval, secure checkout and durable order tracking and cancellation. The web UI remains a foundation page. MCP and Genie are later phases.
 
@@ -61,13 +61,13 @@ Auth, data management and commerce use the settings below. Browser integration, 
 | `AUTH_LIMIT_PER_IP_PER_MINUTE`, `AUTH_LIMIT_GLOBAL_PER_MINUTE` | PostgreSQL-backed signup/login/refresh/logout quotas per operation. Defaults are 20 per IP and 120 across all clients per minute. |
 | `EVAL_TOKEN_ENABLED`, `EVAL_TOKEN_LIMIT_PER_IP_PER_MINUTE`, `EVAL_TOKEN_LIMIT_GLOBAL_PER_MINUTE` | Enable public test mint in the judging environment and bound tenant creation. |
 | `ALLOWED_WEB_ORIGINS`, `ALLOWED_MCP_HOSTS`, `ALLOWED_MCP_ORIGINS`, `MCP_STATEMENT_TIMEOUT_SECONDS` | REST authorization origins, SDK Host and Origin allowlists, and the PostgreSQL statement deadline for MCP (default 15 seconds). |
-| `MCP_INTERNAL_URL`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_API_BASE_URL` | Reserved client and frontend configuration for later integration. |
-| `CONFIRMATION_TTL_SECONDS`, `GENIE_PREVIEW_ENCRYPTION_KEY` | Confirmation lifetime (default 300 seconds) and the future Genie preview encryption setting. |
+| `MCP_INTERNAL_URL`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_API_BASE_URL` | Default Genie MCP URL is `http://127.0.0.1:8000/mcp`. Set it to the exact endpoint when changing the local port. The public and frontend URLs are reserved for release configuration. |
+| `CONFIRMATION_TTL_SECONDS`, `GENIE_PREVIEW_ENCRYPTION_KEY` | Confirmation lifetime (default 300 seconds). Set a private Fernet key to manage preview encryption separately. Locally the sample placeholder selects a domain-separated key derived from the JWT secret. |
 | `CATALOG_SERVICE_CLOCK`, `CATALOG_SIMULATED_LOCAL_TIME` | `live` defaults to actual Asia/Kolkata time. `simulation` requires an explicit local time. Both use the seeded open flag and opening hours, including overnight hours. |
 | `DELIVERY_SPEED_KMH`, `MIN_TRAVEL_MINUTES` | Travel uses a default speed of 20 km/h and takes at least one minute. |
 | `ORDER_SIMULATION_MODE`, `ORDER_ACCELERATED_STEP_SECONDS`, `ORDER_ACCEPT_SECONDS`, `ORDER_PREPARE_SECONDS` | Standard schedules default to acceptance after 15 seconds and preparation after 30 seconds. Accelerated schedules use a fixed interval per stage (default 5 seconds). Both modes keep the actual modeled ETA. |
 | `ORDER_SIMULATOR_ENABLED`, `ORDER_TICK_SECONDS` | Enable the startup/periodic order worker (default true), with a one-second polling interval by default. Tracking and cancellation also reconcile overdue transitions. |
-| `LLM_PROVIDER`, `GEMINI_MODEL`, `GEMINI_API_KEY` | Server-side provider configuration. Live runs use an authorized key and pin the model. |
+| `LLM_PROVIDER`, `GEMINI_MODEL`, `GEMINI_API_KEY`, `GEMINI_TEMPERATURE`, `GEMINI_TIMEOUT_SECONDS`, `GENIE_TURN_TIMEOUT_SECONDS` | Genie defaults to Gemini 3.5 Flash-Lite, a 12-second Gemini request timeout, and a 45-second turn deadline. Temperature is optional. Keep the provider key in private environment settings. |
 
 ## Accounts and profiles
 
@@ -291,6 +291,48 @@ To raise the ceiling, obtain explicit approval for the amount, then call `confir
 
 Tool responses set `structuredContent` to `{"ok":true,"data":{...}}` on success or `{"ok":false,"error":{"code":"...","message":"...","details":{},"request_id":"..."}}` on rejection. A JSON text block mirrors the object. Failed tool executions set `isError:true`. For example, an expired preview returns `CONFIRMATION_EXPIRED` and a consumed one returns `CONFIRMATION_CONSUMED`. Missing or unusable bearer credentials yield HTTP 401. Protocol errors such as an unknown tool use JSON-RPC errors.
 
+## Genie conversation API
+
+Run Alembic, import the catalog, and start Uvicorn with the local setup above. Configure both a private `JWT_SECRET` and private `GEMINI_API_KEY` in `.env`. The sample values are placeholders. Use a signed-in web account and set a delivery city, dietary preferences, allergens and budget through `PATCH /api/profile`. Genie uses the official SDK client and the same `/mcp` endpoint as Inspector. Its internal capability is minted inside the controller for the authenticated web session. Model responses are typed intent proposals. Approvals and commerce enforcement run in code. [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) · [Workflow architecture and diagrams](ARCHITECTURE.md#genie-backend-implementation)
+
+| Endpoint | Successful contract |
+|---|---|
+| POST /api/conversations | Create an empty owned conversation and return `{id,revision,updated_at}` with HTTP 201. |
+| GET /api/conversations | Most recent 50 owned conversation summaries. |
+| GET /api/conversations/{id} | Summary, latest 24 messages, structured state, sanitized pending action and active turn ID. |
+| POST /api/conversations/{id}/turns | Send `{turn_id,text,expected_revision?,preview_ref?}` and receive SSE. Use a new UUID for a new turn. Include the revision and pending reference when sending an explicit contextual text approval such as `Haan, order confirm kar do.` |
+| POST /api/conversations/{id}/actions | Send `{action_id,expected_revision,preview_ref,stage,decision}` and receive SSE. Stages are `approve`, `high_value`, `budget`. Decisions are `approve` and `decline`. A fresh UUID is required for a distinct action. |
+
+Missing or invalid web authentication returns 401. Another user's conversation returns 404. A stale revision, used request ID with changed content, conflicting turn or wrong pending action returns 409. An accepted turn emits numbered SSE frames. Operational failures appear as `turn_error` followed by a terminal frame. Persisted replay accepts the original POST body and `Last-Event-ID` from that stream. Follow the returned conversation revision on each new request. Use a streaming POST client such as Fetch or curl.
+
+| SSE event | Data |
+|---|---|
+| `turn_started` | `turn_id` |
+| `tool_started`, `tool_finished` | Readable `operation`, `status`, optional stable error `code` and `elapsed_ms` |
+| `recommendations`, `cart_updated` | Typed `items` or authoritative `cart` with price in paise |
+| `preview_ready`, `approval_required` | Sanitized `action` with exact cart, total, expiry, reference, stage and high-value flag, plus the conversation `revision` |
+| `order_updated` | Committed or tracked `order` with current history |
+| `message_delta`, `turn_error` | Grounded `text`, or safe `code` and `message` |
+| `turn_finished` | Committed conversation `revision` and per-turn `metrics` |
+
+```powershell
+# $twiggyWebToken is the bearer returned by signup or login.
+$twiggyApi = 'http://127.0.0.1:8000'
+$twiggyAuthHeader = "Authorization: Bearer $twiggyWebToken"
+$twiggyConversation = Invoke-RestMethod -Method Post -Uri "$twiggyApi/api/conversations" `
+  -Headers @{Authorization = "Bearer $twiggyWebToken"}
+$twiggyConversationUrl = "$twiggyApi/api/conversations/$($twiggyConversation.id)"
+$twiggyTurn = @{turn_id = [guid]::NewGuid(); expected_revision = $twiggyConversation.revision
+  text = 'Find spicy vegetarian food under INR 300, no peanuts'} | ConvertTo-Json -Compress
+# Read JSON from stdin to preserve argument quoting in Windows PowerShell 5.1.
+$twiggyTurn | curl.exe --no-buffer -H $twiggyAuthHeader -H 'Content-Type: application/json' `
+  --data-binary '@-' "$twiggyConversationUrl/turns"
+```
+
+Follow with a fresh turn such as `Add the second option` using the returned revision. `Order this` emits a preview and waits. Present the exact preview and submit the separate action only after the user approves. For totals above ₹2,000, present the new `high_value` action with the current revision after ordinary approval. Approved budget changes use a different stage. For an interrupted stream, repeat the exact request with `Last-Event-ID: <last received ID>`. If the turn itself was interrupted, read conversation detail and reconcile the cart or latest order before initiating a new turn.
+
+Metrics distinguish actual Gemini attempts from MCP calls and include input, output and thinking tokens, provider and tool time, elapsed turn time, and time to first SSE delivery observed by the server. Scripted tests report zero provider tokens. An estimated list-price cost uses uncached input and output plus thinking token counts, multiplied by the model's rates. Account quota, free-tier use and actual billed charges are separate from that estimate. [Gemini pricing](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite#pricing)
+
 ## Tests and evaluations
 
 Run the checks from the repository root. Set `TWIGGY_TEST_DATABASE_URL` to a disposable local PostgreSQL database whose role can create schemas. Integration tests create and remove their own isolated schemas. PostgreSQL tests skip without that variable. The original-catalog tests need the organizer files. A synthetic fixture covers migration, ingestion and MCP contracts in CI. For the optional automated Inspector workflow, run the pinned Inspector CLI once and set `TWIGGY_INSPECTOR_ENTRY` to the installed package launcher.
@@ -304,6 +346,8 @@ $twiggyInspectorPackage = Get-ChildItem -Path (Join-Path $twiggyNpmCache '_npx/*
 $env:TWIGGY_INSPECTOR_ENTRY = Join-Path $twiggyInspectorPackage.DirectoryName 'clients/launcher/build/index.js'
 .\.venv\Scripts\uv.exe run --directory backend --locked pytest -qs tests/test_mcp.py
 ```
+
+Run `pytest -q tests/test_genie.py` for deterministic Genie verification against local PostgreSQL and actual MCP. Set `TWIGGY_RUN_GEMINI=1` to opt into the original-catalog Gemini smoke test. With a private key and the disposable test database configured, run `pytest -qs tests/test_genie.py -k live_gemini_catalog`. The live smoke is separate from the official evaluation suite.
 
 ```powershell
 .\.venv\Scripts\uv.exe run --directory backend --locked ruff format --check app tests scripts migrations
@@ -330,6 +374,8 @@ The implementation plan includes pytest for deterministic rules and integration 
 | Phase 4 checkout and lifecycle | 106 PostgreSQL-backed tests passed, including the 70 earlier checks. Revision 0003 upgraded, downgraded to 0002, re-upgraded and matched the models. Ten concurrent placements committed one order. Live HTTP verified ordinary cancellation and separate approvals for a ₹2,058 order, then a restarted worker persisted the complete timeline. Ruff, mypy, compilation and the frontend build passed. |
 | Phase 5 authenticated MCP | 123 PostgreSQL-backed tests passed, including the previous 106 and 17 MCP cases. Inspector 2.5.0 connected with an evaluator bearer, negotiated `2025-11-25`, passed strict discovery of all 15 tools, and ordered D0001 from R001 for ₹343 with a 37-minute ETA at simulated 20:00 IST. PostgreSQL counted zero orders after preview and one after placement. Replay returned `CONFIRMATION_CONSUMED`. The persisted timeline was `PLACED → CANCELLED`. The Python SDK also exercised `2026-07-28` discovery and tool execution. |
 | Phase 5 security and reliability | Ten concurrent placements produced one order and nine consumed-confirmation responses. Eight known injected catalog descriptions were exercised against the original dataset. All tested server lifespans closed with no checked-out database connections. In 20 warm SDK menu calls over loopback, median latency was 22.1 ms and p95 was 28.9 ms. Inspector commands took 632–943 ms including Node process startup. These are local observations. |
+| Phase 6 deterministic regression | 148 tests passed against PostgreSQL, including all 123 earlier tests and 25 new deterministic checks. The prior Inspector workflow passed again. Migration `0004` upgraded, downgraded and re-upgraded. Ruff, strict mypy, compilation, Alembic consistency, all frontend checks, and the production build passed. The assignment and six supplied artifact checksums matched. |
+| Phase 6 live Gemini smoke | Gemini 3.5 Flash-Lite completed English and Hinglish discovery and cart turns, a less-spicy swap, two consent-gated orders and browsing the R007 adversarial catalog fixture. The ₹2,401 order committed only after two separate approvals. Eleven turns used 4,191 input tokens, 1,018 output tokens and 29 MCP calls. Median first SSE event was 34 ms. The run's uncached list-price estimate was $0.0038 USD. [Sanitized evidence and limits](PLAN.md#live-gemini-smoke-evidence) |
 | Live task success, constraint violation count/rate, calls, latency, token usage and cost | Pending live evaluation. |
 | Evaluation failure, fix and measured rerun | Pending first real run. |
 

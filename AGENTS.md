@@ -3,7 +3,7 @@
 ## Scope and workflow
 
 - The project delivers a Commerce API, an authenticated remote MCP server, and Genie, a web agent that orders through the same MCP tools as external clients. The competition brief in [REQUIREMENTS.md](REQUIREMENTS.md) and the supplied dataset define the contracts. See [ARCHITECTURE.md](ARCHITECTURE.md) and [PLAN.md](PLAN.md) for proposed policies and phase acceptance.
-- Phase 5 exposes authenticated MCP and a reusable client. Obtain approval before starting Phase 6. Complete only the current authorized phase, run its acceptance checks, and update PLAN.md and relevant docs. Obtain separate approval before any external deployment.
+- Phase 6 adds the authenticated Genie conversation backend. Obtain approval before starting Phase 7. Complete only the current authorized phase, run its acceptance checks, and update PLAN.md and relevant docs. Obtain separate approval before any external deployment.
 - Inspect the working tree before editing. Preserve supplied IDs, source data, and user changes. Obtain approval for destructive actions, credentials, external integrations, publishing, and deployment. Keep the public repository free of bundled dataset files until redistribution rights are confirmed.
 
 ## Architecture and coding
@@ -14,7 +14,7 @@
 - Keep modules small and tests focused on public entry points and real failure modes. Use lockfiles and pin compatible runtime and tool versions. Explain assumptions near the code that enforces them.
 - Apply schema changes through Alembic. Run destructive downgrade checks only on disposable databases or schemas. Validate both catalog formats before transactional seeding.
 - Keep the profile → cart → confirmation lock order for checkout. Store confirmation digests and bind approval evidence to a preview and channel. Preserve the first-party approval requirement and the distinct high-value approval when adding MCP or Genie.
-- Keep exactly one stateless Streamable HTTP endpoint at `/mcp`. Authenticate each request before SDK dispatch and derive commerce ownership from its verified request context. Preserve the evaluator mint contract. Use the checkout channel associated with the verified client capability when the first-party Genie controller is added.
+- Keep exactly one stateless Streamable HTTP endpoint at `/mcp`. Authenticate each request before SDK dispatch and derive commerce ownership and checkout channel from its verified capability. Preserve the evaluator mint contract. Keep Gemini proposals outside the controller-only approval and placement path.
 - Use live IST for opening-hours checks by default, with an explicit simulation switch and injectable test clock. Keep simulated order-status timing separate from delivery ETA. Persist applicable hard constraints before Genie applies a cart mutation and verify ordinary ordering through the eight mandatory MCP tools.
 - Use installed tooling and official documentation. Any additional Codex skill or external MCP integration requires a concrete blocker and owner approval.
 

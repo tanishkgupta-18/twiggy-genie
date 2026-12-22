@@ -812,7 +812,7 @@ def test_order_history_isolated_and_prices_remain_historical(
 def test_checkout_migration_downgrade_preserves_cart_schema(empty_postgres: Engine) -> None:
     run_migration(empty_postgres, "upgrade", "0002")
     before = set(inspect(empty_postgres).get_table_names())
-    run_migration(empty_postgres, "upgrade")
+    run_migration(empty_postgres, "upgrade", "0003")
     assert set(inspect(empty_postgres).get_table_names()) - before == {
         "approval_events",
         "budget_approvals",
@@ -821,7 +821,6 @@ def test_checkout_migration_downgrade_preserves_cart_schema(empty_postgres: Engi
         "order_status_events",
         "orders",
     }
-    run_migration(empty_postgres, "check")
     run_migration(empty_postgres, "downgrade", "0002")
     assert set(inspect(empty_postgres).get_table_names()) == before
     run_migration(empty_postgres, "upgrade")

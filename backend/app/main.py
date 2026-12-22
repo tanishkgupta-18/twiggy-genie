@@ -20,6 +20,9 @@ from app.commerce_api import router as commerce_router
 from app.commerce_policy import CommerceError
 from app.config import Settings
 from app.database import check_database, create_database_engine
+from app.genie_api import router as genie_router
+from app.genie_provider import GeminiProvider, IntentProvider
+from app.genie_runtime import GenieRuntime
 from app.mcp_server import MCP_PATH, MCPMount, create_mcp_runtime
 from app.order_api import router as orders_router
 from app.order_lifecycle import run_simulator
@@ -34,7 +37,11 @@ class Readiness(BaseModel):
     database: Literal["reachable", "unconfigured", "unavailable"]
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    intent_provider: IntentProvider | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configuration = settings if settings is not None else Settings()
@@ -43,6 +50,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.database_engine = engine
         mcp_runtime = create_mcp_runtime(configuration, engine)
         app.state.mcp_runtime = mcp_runtime
+        genie = (
+            GenieRuntime(configuration, engine, intent_provider or GeminiProvider(configuration))
+            if engine is not None
+            else None
+        )
+        app.state.genie_runtime = genie
         stop = asyncio.Event()
         simulator = (
             asyncio.create_task(run_simulator(engine, stop, configuration.order_tick_seconds))
@@ -51,7 +64,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         try:
             async with mcp_runtime.server.session_manager.run():
-                yield
+                try:
+                    yield
+                finally:
+                    if genie is not None:
+                        await genie.close()
         finally:
             if simulator is not None:
                 stop.set()
@@ -63,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(router)
     app.include_router(commerce_router)
     app.include_router(orders_router)
+    app.include_router(genie_router)
     app.add_middleware(MCPMount)
     app.exception_handler(CommerceError)(handle_commerce_error)
 
@@ -111,7 +129,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if (
             request.url.path == MCP_PATH
             or is_commerce_path(request.url.path)
-            or request.url.path.startswith(("/api/auth/", "/api/eval/", "/api/profile"))
+            or request.url.path.startswith(
+                (
+                    "/api/auth/",
+                    "/api/eval/",
+                    "/api/profile",
+                    "/api/conversations",
+                )
+            )
         ):
             response.headers["Cache-Control"] = "no-store"
         return response
