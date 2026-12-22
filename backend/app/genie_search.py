@@ -178,6 +178,9 @@ async def discover(
     provider: IntentProvider,
     usage: Usage,
     publish: Callable[[SearchEvidence], None],
+    *,
+    take: int = 5,
+    rerank: bool = True,
 ) -> list[Recommendation]:
     evidence = SearchEvidence()
     publish(evidence)
@@ -204,7 +207,7 @@ async def discover(
             break
         plan = plan.model_copy(update={"queries": [], "cuisines": [], "limit": 20})
 
-    if styles and not intent.dish and len(rows) >= 3:
+    if rerank and styles and not intent.dish and len(rows) >= 3:
         try:
             ranking = await provider.assess(
                 {
@@ -244,7 +247,7 @@ async def discover(
             None,
         )
         chosen.append(Recommendation(restaurant=row.restaurant.name, dish=row.dish, reason=reason))
-        if len(chosen) == 5:
+        if len(chosen) == take:
             break
     evidence.selected = [item.dish.id for item in chosen]
     return chosen

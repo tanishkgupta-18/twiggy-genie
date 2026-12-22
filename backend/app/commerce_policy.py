@@ -108,7 +108,7 @@ def strongest_diet(*diets: Diet | None) -> Diet | None:
     )
 
 
-def allows_diet(diet: Diet | None, dish: Dish) -> bool:
+def allows_diet(diet: Diet | None, dish: Dish | DishSummary) -> bool:
     if diet is None or diet == Diet.NONVEG:
         return True
     if diet == Diet.EGGETARIAN:

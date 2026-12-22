@@ -16,6 +16,7 @@ from app.commerce_schemas import (
     DishSearchTerm,
     DishSummary,
     Quantity,
+    RestaurantMatch,
     SearchRanking,
 )
 from app.order_schemas import OrderResponse
@@ -79,6 +80,16 @@ class Intent(RequestModel):
     ranking: SearchRanking = "relevance"
     follows_context: bool = False
     clarification_needed: bool = False
+    objective: Literal[
+        "dish", "restaurant", "menu", "refine", "pair", "compare", "explain", "advice", "value"
+    ] = "dish"
+    criterion: Literal["rating", "eta", "price", "value", "allergen", "diet", "spice"] | None = None
+    changes: list[
+        Literal["spicier", "milder", "faster", "cheaper", "better_rated", "lighter", "different"]
+    ] = Field(default_factory=list, max_length=5)
+    references: list[DishSearchTerm] = Field(default_factory=list, max_length=4)
+    pairing_main: str | None = Field(default=None, max_length=120)
+    advice_goal: Literal["choose", "avoid"] | None = None
 
 
 class HardLimits(BaseModel):
@@ -94,6 +105,22 @@ class Recommendation(BaseModel):
     restaurant: str
     dish: DishSummary
     reason: str | None = None
+
+
+class RestaurantRecommendation(BaseModel):
+    restaurant: RestaurantMatch
+    reason: str
+
+
+class SearchContext(BaseModel):
+    intent: Intent
+    limits: HardLimits
+    dishes: list[Recommendation] = Field(default_factory=list, max_length=5)
+    restaurants: list[RestaurantRecommendation] = Field(default_factory=list, max_length=5)
+    pairing_main: Recommendation | None = None
+    preferred_restaurant_id: str | None = None
+    prefer_fast: bool = False
+    relative_limits: HardLimits = Field(default_factory=HardLimits)
 
 
 class RelevanceSelection(RequestModel):
@@ -142,6 +169,8 @@ class PendingAction(BaseModel):
 
 
 class ConversationState(BaseModel):
+    catalog_context: SearchContext | None = None
+    previous_catalog_context: SearchContext | None = None
     intent: Intent | None = None
     constraints: HardLimits = Field(default_factory=HardLimits)
     recommendations: list[Recommendation] = Field(default_factory=list)
@@ -255,6 +284,7 @@ class MessageDelta(BaseModel):
 class Recommendations(BaseModel):
     type: Literal["recommendations"] = "recommendations"
     items: list[Recommendation]
+    restaurants: list[RestaurantRecommendation] = Field(default_factory=list)
 
 
 class CartUpdated(BaseModel):
@@ -275,6 +305,7 @@ class OrderUpdated(BaseModel):
 
 class MessageArtifacts(BaseModel):
     recommendations: list[Recommendation] = Field(default_factory=list)
+    restaurants: list[RestaurantRecommendation] = Field(default_factory=list)
     activity: list[ToolActivity] = Field(default_factory=list)
     cart_snapshot: CartUpdated | None = None
     order_snapshot: OrderUpdated | None = None

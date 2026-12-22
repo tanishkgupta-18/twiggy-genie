@@ -396,3 +396,35 @@ test("historical cards survive navigation and switching requires a fresh confirm
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await shot(page, "phase71-history-mobile");
 });
+
+test("restaurant, menu and advisory turns keep their original artifacts", async ({ page }) => {
+  test.skip(real);
+  const { token } = await createAccount(page);
+  await start(page);
+  await send(page, "Which restaurant has the best rating?");
+  const history = page.locator(".messages");
+  const restaurants = history.getByRole("region", { name: "Recommended restaurants" });
+  await expect(restaurants).toBeVisible();
+  await expect(restaurants.getByText(/Restaurant rating/).first()).toBeVisible();
+  await expect(
+    history.getByRole("listitem").filter({ hasText: "Find compatible restaurants" }),
+  ).toBeVisible();
+  await send(page, "Show me the menu of that restaurant.");
+  await expect(
+    history.getByRole("listitem").filter({ hasText: "Read restaurant menu" }),
+  ).toBeVisible();
+  await expect(history.getByRole("region", { name: "Recommended dishes" })).toBeVisible();
+  await send(page, "Why did you recommend this dish?");
+  await expect(history.getByText("Which dish would you like me to explain?")).toBeVisible();
+  await send(page, "Which dish should I avoid?");
+  await expect(
+    history.getByText("Should I compare allergens, diet, spice, price, or delivery time?"),
+  ).toBeVisible();
+  await page.reload();
+  await expect(restaurants).toHaveCount(1);
+  await expect(history.getByRole("region", { name: "Recommended dishes" })).toHaveCount(1);
+  expect(await countOrders(page, token)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await shot(page, "phase72-restaurants");
+});

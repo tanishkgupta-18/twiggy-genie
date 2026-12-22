@@ -343,6 +343,20 @@ External MCP clients can discover the additive `search_dishes` and `replace_cart
 
 ## Tests and evaluations
 
+Phase 7.2 adds follow-ups such as “same but cheaper,” “thoda kam tikha,” “which restaurant
+delivers fastest?”, and “why did you recommend this dish?”. Choose a named or numbered result
+when multiple cards make “this” ambiguous. Side-dish suggestions respect the single-restaurant
+cart and the combined budget. Value explanations use listed price and dish rating.
+
+Run the supplementary Gemini sequences against a locally configured backend. The runner creates
+synthetic accounts and writes a local JSONL report with catalog IDs, tool activity and timing.
+The [Phase 7.2 notes](PLAN.md#phase-72-contextual-reasoning) describe the checks and limitations.
+
+```powershell
+Set-Location backend
+.\.venv\Scripts\python.exe -m scripts.verify_context_live .venv/phase72-local.jsonl --port 18073 --pace 4
+```
+
 ### Frontend and browser verification
 
 With the migrated, seeded backend running on port 8000, use these settings in a frontend PowerShell session. Keep the backend's `ALLOWED_WEB_ORIGINS` aligned with the web origin. Set all three frontend variables for a production start.

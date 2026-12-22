@@ -127,7 +127,9 @@ class GenieStore:
                     for event in events:
                         kind = event.get("type")
                         if kind == "recommendations":
-                            result.recommendations = Recommendations.model_validate(event).items
+                            recommendations = Recommendations.model_validate(event)
+                            result.recommendations = recommendations.items
+                            result.restaurants = recommendations.restaurants
                         elif kind == "tool_finished":
                             result.activity.append(ToolActivity.model_validate(event))
                         elif kind == "cart_updated":

@@ -20,6 +20,12 @@ def scripted() -> ScriptedProvider:
             "Make it two.": Intent(kind=IntentKind.QUANTITY, quantity=2),
             "Make it seven.": Intent(kind=IntentKind.QUANTITY, quantity=7),
             "Suggest a sweet dish.": Intent(kind=IntentKind.DISCOVER, preferences=["sweet"]),
+            "Which restaurant has the best rating?": Intent(kind=IntentKind.DISCOVER),
+            "Show me the menu of that restaurant.": Intent(
+                kind=IntentKind.DISCOVER, objective="menu"
+            ),
+            "Why did you recommend this dish?": Intent(kind=IntentKind.GENERAL),
+            "Which dish should I avoid?": Intent(kind=IntentKind.GENERAL),
         }
     )
 

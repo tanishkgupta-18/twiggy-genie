@@ -17,10 +17,13 @@ from sqlalchemy.orm import Session
 from test_commerce import catalog as catalog
 from test_mcp import Live, bearer, serve
 
+from app.catalog_types import VegType
+from app.commerce_schemas import DishSummary
 from app.config import REPOSITORY_ROOT
+from app.genie_decisions import compare_candidates
 from app.genie_models import Conversation, ConversationMessage
 from app.genie_provider import ProviderFailure, ScriptedProvider
-from app.genie_schemas import Intent, IntentKind, Usage
+from app.genie_schemas import Intent, IntentKind, Recommendation, Usage
 from app.genie_search import explicit_edit, spice_range
 from app.genie_workflow import literal_spending_cap
 from app.models import Dish, Restaurant
@@ -70,6 +73,20 @@ def proposal(kind: IntentKind, **fields: Any) -> Intent:
 
 
 SCRIPTS = {
+    "Recommend spicy vegetarian dishes.": proposal(IntentKind.DISCOVER, min_spice=3),
+    "Something spicier and faster.": proposal(IntentKind.DISCOVER, objective="refine"),
+    "Which restaurant has the best rating?": proposal(IntentKind.DISCOVER),
+    "Which restaurant delivers fastest?": proposal(IntentKind.DISCOVER),
+    "Show the menu of that restaurant.": proposal(IntentKind.DISCOVER, objective="menu"),
+    "Why did you recommend this dish?": proposal(IntentKind.GENERAL),
+    "Why did you recommend the first one?": proposal(IntentKind.GENERAL, option=1),
+    "Which dish should I avoid?": proposal(IntentKind.GENERAL),
+    "Which dish is best value for money?": proposal(IntentKind.GENERAL),
+    "Suggest a side dish with Jain Plate.": proposal(
+        IntentKind.DISCOVER,
+        pairing_main="Jain Plate, 100),",
+        search_terms=["Paneer Tikka", "Jain Plate"],
+    ),
     "find veg with spice at least 1 under 400, no soy": proposal(
         IntentKind.DISCOVER,
         diet="veg",
@@ -221,6 +238,115 @@ def event(events: list[dict[str, Any]], name: str) -> Any:
 
 def no_error(events: list[dict[str, Any]]) -> None:
     assert not any(item["type"] == "turn_error" for item in events), events
+
+
+def test_comparative_policy_prefers_both_improvements_and_labels_tradeoffs() -> None:
+    def dish(id: str, spice: int, eta: int) -> Recommendation:
+        return Recommendation(
+            restaurant="Fixture",
+            dish=DishSummary(
+                id=id,
+                restaurant_id="R001",
+                name=id,
+                spice_level=spice,
+                eta_minutes=eta,
+                unit_price_paise=20000,
+                rating=4.3,
+                veg_type=VegType.VEG,
+                jain_friendly=True,
+                allergens=[],
+                prep_minutes=10,
+                eta_is_estimated=True,
+            ),
+        )
+
+    old = [dish("D0001", 3, 35), dish("D0002", 4, 45)]
+    both = dish("D0003", 4, 25)
+    spice_only = dish("D0004", 5, 60)
+    speed_only = dish("D0005", 2, 10)
+    items, exact = compare_candidates(old, [spice_only, speed_only, both], ["spicier", "faster"])
+    assert exact and [item.dish.id for item in items] == ["D0003"]
+    items, exact = compare_candidates(old, [spice_only, speed_only], ["spicier", "faster"])
+    assert not exact and all("Trade-off" in (item.reason or "") for item in items)
+    items, exact = compare_candidates([both], [dish("D0006", 0, 20), old[0]], ["milder"])
+    assert exact and items[0].dish.spice_level == 3
+
+
+@pytest.mark.anyio
+async def test_genie_historical_card_revalidates_changed_peanut_profile(genie_live: Live) -> None:
+    with Session(genie_live.db) as db, db.begin():
+        dish = db.get(Dish, "D0005")
+        assert dish is not None
+        dish.allergens = ["peanut"]
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http)
+        discovered = await user.send("show the menu")
+        ids = {row["dish"]["id"] for row in event(discovered, "recommendations")["items"]}
+        assert "D0005" in ids
+        assert (await http.patch("/api/profile", json={"allergens": ["peanut"]})).is_success
+        response = await http.post(
+            user.root + "/turns",
+            json={
+                "turn_id": str(uuid4()),
+                "expected_revision": user.revision,
+                "cart_control": {
+                    "operation": "add",
+                    "dish_id": "D0005",
+                    "expected_cart_version": 0,
+                },
+            },
+        )
+        assert event(user.events(response), "turn_error")["code"] == "ALLERGEN"
+        assert (await http.get("/api/cart")).json()["cart"] is None
+
+
+@pytest.mark.anyio
+async def test_genie_restaurant_entity_routing_and_journal(genie_live: Live) -> None:
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http, diet="jain", allergens=["peanut"])
+        ranked = await user.send("Which restaurant has the best rating?")
+        restaurants = event(ranked, "recommendations")["restaurants"]
+        assert restaurants[0]["restaurant"]["id"] == "R001"
+        assert restaurants[0]["restaurant"]["rating"] == 4.8
+        assert all(
+            dish["jain_friendly"]
+            for card in restaurants
+            for dish in card["restaurant"]["eligible_dishes"]
+        )
+        assert not event(ranked, "recommendations")["items"]
+        assert any(row.get("operation") == "Find compatible restaurants" for row in ranked)
+        faster = await user.send("Which restaurant delivers fastest?")
+        winner = event(faster, "recommendations")["restaurants"][0]["restaurant"]["id"]
+        menu = await user.send("Show the menu of that restaurant.")
+        assert any(row.get("operation") == "Read restaurant menu" for row in menu)
+        assert all(
+            row["dish"]["restaurant_id"] == winner
+            for row in event(menu, "recommendations")["items"]
+        )
+        messages = (await user.detail())["messages"]
+        assert messages[1]["artifacts"]["restaurants"] == restaurants
+        assert (await http.get("/api/cart")).json()["cart"] is None
+
+
+@pytest.mark.anyio
+async def test_genie_advice_explanation_and_pairing_are_read_only(genie_live: Live) -> None:
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http, budget=1000)
+        pairs = await user.send("Suggest a side dish with Jain Plate.")
+        dishes = event(pairs, "recommendations")["items"]
+        assert [row["dish"]["id"] for row in dishes] == ["D0002"]
+        await user.send("Which dish is best value for money?")
+        ambiguous = await user.send("Why did you recommend this dish?")
+        assert (
+            event(ambiguous, "message_delta")["text"] == "Which dish would you like me to explain?"
+        )
+        explained = await user.send("Why did you recommend the first one?")
+        assert event(explained, "turn_finished")["metrics"]["tool_calls"] == 0
+        assert "I suggested" in event(explained, "message_delta")["text"]
+        advisory = await user.send("Which dish should I avoid?")
+        assert "allergens, diet, spice, price" in event(advisory, "message_delta")["text"]
+        assert event(advisory, "turn_finished")["metrics"]["tool_calls"] == 0
+        assert (await http.get("/api/cart")).json()["cart"] is None
 
 
 @pytest.mark.anyio

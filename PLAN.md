@@ -1,6 +1,6 @@
 # Twiggy Genie implementation plan
 
-**Status — Phase 7.1 is implemented and verified locally.** Phase 8 and external deployment require separate approval.
+**Status — Phase 7.2 is implemented and verified locally.** Phase 8 and external deployment require separate approval.
 
 ## Repository and data inspection
 
@@ -61,6 +61,7 @@ Case 1 also requests spicy food and ETA ≤30 minutes. With minimum spice 4, veg
 | 6. Genie · implemented locally | Gemini 3.5 Flash-Lite, LangGraph, authenticated conversations, MCP capabilities, approval controller and replayable SSE. | Use real MCP for commerce, verify multi-turn and checkout guardrails, and measure live Gemini behavior with the original catalog. |
 | 7. Frontend · implemented locally | Account setup, Genie workspace, Explore, approval cards, order history and tracking, and MCP settings. | Local Playwright exercises scripted-provider and live Gemini ordering through Next.js, FastAPI, MCP and PostgreSQL. Public-host verification remains a separate gate. |
 | 7.1. Manual verification fixes · implemented locally | Dish-first semantic search, independent discovery limits, durable recommendation cards, explicit restaurant switches, notifications and per-order budget labels. | Run original-catalog Gemini probes, real MCP and PostgreSQL regressions, and scripted plus real-provider browser checks. Record provider failures separately from catalog outcomes. |
+| 7.2. Contextual reasoning · verified locally | Separate dish and restaurant objectives, structured relative refinements, same-restaurant pairing, value, and grounded advice and explanations. | Original-catalog Gemini sequences plus focused reruns, 165 backend tests, seven scripted browser tests and one live browser check. |
 | 8. Integration and evals · pending | Requires Phase 7 and authorized Gemini access. Freeze score rules, build state assertions, run original and adversarial suites, fix failures. | Run ≥25 original intents, target 40. Report all mandatory metrics, literal mismatches and companion coverage. Record one genuine failure with root cause, fix and comparable rerun. Deterministic guardrail checks commit zero unsafe mutations. |
 | 9. Good-to-have and bonus · pending | Requires verified M1–M6. Polish readable traces, add preference ranking and tracking push. Prioritize Hinglish, then local time and voice if practical. Weather needs a verified source and group orders need a separate ownership/concurrency design. | Personalization never overrides current constraints. Tracking reconnect restores history. Enabled real bonus flows have evidence, with typed fallback and approval for voice. |
 | 10. Deployment and final verification · pending | Requires Phase 8, completed approved Phase 9 scope, credentials and costs authorized. Deploy, verify, update README and walkthrough. | Public repo created after unlock, HTTPS UI and /mcp work from fresh clients, evaluator mint works, and deployed SSE plus restart are checked. Public files exclude secrets and unauthorized data. Docs give current setup, metrics and code-linked walkthrough. |
@@ -465,3 +466,22 @@ Six scripted Playwright tests passed on the production build. They cover multi-t
 The final PostgreSQL suite passed 161 tests with the official MCP Inspector and the opt-in live Gemini regression enabled. Inspector negotiated `2025-11-25`, discovered all 17 tools, and completed and cancelled a ₹343 test order. Confirmation replay returned `CONFIRMATION_CONSUMED`. The live workflow confirmed the less-spicy replacement, the distinct approval after an explicit “Order” request, and both high-value approval stages for a ₹2,401 cart. Earlier runs exposed model variability in the replacement name and the checkout-preview flag. The controller now resolves an explicitly delegated less-spicy replacement against the cart and treats a direct order request as a request for a preview after adding. The Playwright follow-up also confirmed that duplicate Add clicks produced one item and that a lower saved budget caused a historical selection to fail without changing the existing cart.
 
 Alembic reached head `0004` in the disposable database and reported no pending schema operations. Catalog ingestion kept 120 restaurant and 3,000 dish rows. The assignment and all six supplied data artifact hashes matched the originals. Ruff, strict mypy, Python compilation, Biome, TypeScript and the production Next.js build passed locally.
+
+## Phase 7.2 contextual reasoning
+
+Phase 7.1 was checkpointed at `3cb120f` after verifying the staged paths and checking them for private values, dataset copies, local environment files, virtual environments and build output.
+
+| Case | Observed baseline and root cause |
+|---|---|
+| A and B | “Thoda aur tikha” dropped chatpata and returned a 3/5 option. The combined request returned 3/5 and 4/5 options and used an invented absolute ETA threshold. “Thoda kam tikha” triggered the absolute 0–2 rule. The old dispatch had no relative reference or preserved search context. |
+| C | The baseline returned plausible sides for the synthetic account, so the exact self-pairing outcome was not reproduced. The code had no separate pairing objective, same-restaurant check, combined-budget check or variant exclusion. |
+| D | A restaurant-rating question returned dish cards through `search_dishes`. The source JSON and database schema each have a separate restaurant rating field. The request now returns restaurant cards through `search_restaurants`. |
+| E and G | Avoidance and explanation fell through to the generic capability reply. The prior workflow classified commerce actions and discovery, with no read-only decision paths for these questions. |
+| F | The price-friendly lexical rule selected low prices without a price-quality comparison. The value path now ranks the displayed sample and journals its actual basis. |
+| H | The original user's saved allergies were unknown. Verification uses synthetic vegetarian profiles with and without peanut exclusion and a Jain profile with peanut exclusion. |
+
+In [genie_schemas.py](backend/app/genie_schemas.py), the catalog objective sits alongside the existing action intent. [genie_workflow.py](backend/app/genie_workflow.py) keeps the existing bounded LangGraph transitions and dispatches verified reads. [genie_decisions.py](backend/app/genie_decisions.py) resolves references, ranks comparative candidates, routes restaurant and pairing reads, and writes grounded advice. Research and guidance remain scoped to the available catalog. No schema migration or new provider is required.
+
+The [verification report](docs/verification/phase-7.2.md) records the expected and observed outcome of each sequence. The [sanitized JSONL](docs/verification/phase-7.2.jsonl) includes the actual selected IDs, tool activity and usage. The completed 29-turn run recorded 33 model calls, 50 MCP calls, 27,052 input tokens and 1,763 output tokens, with median turn latency of 2.60 seconds and median first SSE delivery of 47 ms. The rechecks used different sequences and ran under different provider conditions. Their measured latency varied.
+
+The PostgreSQL suite passed 165 tests with official MCP Inspector and live Gemini enabled. Inspector exercised the original contracts alongside the unchanged 17-tool registry. The final focused context and guardrail run passed 10 tests, and the subsequent name-validation checkpoint passed two targeted tests. The production build passed seven scripted Playwright cases and one real Gemini checkout. Ruff, strict mypy, compilation, Biome, TypeScript and Alembic consistency passed. The database is at head `0004`. The requirement brief and all six supplied artifact hashes matched Phase 7.1.

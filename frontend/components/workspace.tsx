@@ -33,7 +33,8 @@ import { useOrdering } from "../lib/use-ordering";
 import { useSession } from "./auth";
 import { useCartSwitch } from "./cart-switch";
 import { ApprovalCard, CartPanel } from "./cart";
-import { DishCard } from "./catalog";
+import { DishCard, RestaurantInfo } from "./catalog";
+import type { RestaurantRecommendation } from "../lib/types";
 import { Navigation } from "./page-shell";
 import { Brand, ErrorNotice, Modal } from "./ui";
 
@@ -113,6 +114,30 @@ function Recommendations({
   );
 }
 
+function RestaurantRecommendations({ items }: { items: RestaurantRecommendation[] }) {
+  if (!items.length) return null;
+  return (
+    <section className="recommendations" aria-label="Recommended restaurants">
+      <h2>Recommended restaurants</h2>
+      <div className="dish-grid">
+        {items.map(({ restaurant, reason }) => (
+          <article key={restaurant.id} className="surface padded">
+            <RestaurantInfo restaurant={restaurant} eta={restaurant.min_eta_minutes} />
+            <p className="small">{reason}</p>
+            <p className="small">Eligible dishes from {money(restaurant.min_price_paise)}</p>
+            <p className="muted small">
+              {restaurant.eligible_dishes
+                .slice(0, 2)
+                .map((dish) => dish.name)
+                .join(" · ")}
+            </p>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function Workspace() {
   const query = useSearchParams();
   const state = useOrdering(query.get("conversation"), true);
@@ -152,6 +177,7 @@ export function Workspace() {
     state.pending,
     state.order,
     state.recommendations,
+    state.restaurants,
     state.activity,
   ]);
 
@@ -367,6 +393,7 @@ export function Workspace() {
                   {message.artifacts && (
                     <>
                       <ToolTrace activity={message.artifacts.activity} />
+                      <RestaurantRecommendations items={message.artifacts.restaurants ?? []} />
                       <Recommendations
                         items={message.artifacts.recommendations}
                         add={cartSwitch.add}
@@ -412,6 +439,7 @@ export function Workspace() {
               add={cartSwitch.add}
               disabled={unavailable}
             />
+            <RestaurantRecommendations items={state.restaurants} />
             {state.pending && (
               <ApprovalCard
                 action={state.pending}

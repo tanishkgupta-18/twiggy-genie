@@ -14,7 +14,7 @@ Emit = Callable[[TurnEvent], Awaitable[None]]
 
 OPERATIONS = {
     "view_cart": "Read cart",
-    "search_restaurants": "Find compatible dishes",
+    "search_restaurants": "Find compatible restaurants",
     "search_dishes": "Find compatible dishes",
     "get_menu": "Read restaurant menu",
     "set_cart_constraints": "Save cart constraints",

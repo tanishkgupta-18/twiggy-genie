@@ -16,6 +16,7 @@ import type {
   Pending,
   Profile,
   Recommendation,
+  RestaurantRecommendation,
   TurnEvent,
 } from "./types";
 
@@ -45,6 +46,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
   const [cart, setCart] = useState<Cart | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
+  const [restaurants, setRestaurants] = useState<RestaurantRecommendation[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [activity, setActivity] = useState<Activity[]>([]);
@@ -74,6 +76,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
       setMessages(info.messages);
       setPending(info.state.pending);
       setRecommendations([]);
+      setRestaurants([]);
       setActivity([]);
       setStreamText("");
       setOrder(null);
@@ -167,6 +170,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
     setHistory((rows) => [next, ...rows]);
     setMessages([]);
     setRecommendations([]);
+    setRestaurants([]);
     setPending(null);
     setOrder(null);
     setActivity([]);
@@ -266,6 +270,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
             break;
           case "recommendations":
             setRecommendations(event.items);
+            setRestaurants(event.restaurants ?? []);
             break;
           case "cart_updated":
             setCart(event.cart);
@@ -328,6 +333,7 @@ export function useOrdering(initial: string | null = null, keepUrl = false) {
     cart,
     profile,
     recommendations,
+    restaurants,
     pending,
     order,
     activity,

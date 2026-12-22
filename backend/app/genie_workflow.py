@@ -23,6 +23,18 @@ from app.commerce_schemas import (
     MenuResult,
     SearchResult,
 )
+from app.genie_decisions import (
+    advise,
+    compare_candidates,
+    contextual_search,
+    dish_reference,
+    ground_objective,
+    historical_only,
+    pair,
+    publish_context,
+    show_restaurants,
+    value_pick,
+)
 from app.genie_provider import IntentProvider, ProviderFailure
 from app.genie_schemas import (
     ApprovalPrompt,
@@ -37,6 +49,7 @@ from app.genie_schemas import (
     PendingStage,
     Recommendation,
     Recommendations,
+    SearchContext,
     SearchEvidence,
     Usage,
 )
@@ -295,15 +308,39 @@ class Workflow:
             if value is not None
         }
 
-    async def discover(self, intent: Intent) -> list[Recommendation]:
+    def spending_cap(self) -> int | None:
         current = self.cart.constraints if self.cart else None
         cap = current.effective_max_total_paise if current else self.profile.get("budget_paise")
-        cap = lower_limit(cap, self.saved.constraints.max_total_paise)
+        return lower_limit(cap, self.saved.constraints.max_total_paise)
+
+    async def discover(
+        self, intent: Intent, *, expanded: bool = False, relative: HardLimits | None = None
+    ) -> list[Recommendation]:
         filters = self.search_filters(intent.quantity or 1)
+        if relative:
+            filters["min_spice"] = max(filters["min_spice"], relative.min_spice or 0)
+            for name in ("max_spice", "max_eta_minutes"):
+                ceiling = lower_limit(filters.get(name), getattr(relative, name))
+                if ceiling is not None:
+                    filters[name] = ceiling
         if filters["min_spice"] > filters.get("max_spice", 5):
+            if relative is not None:
+                return []
             raise WorkflowFailure("CART_SPICE_CONFLICT")
+        cap = lower_limit(self.spending_cap(), relative.max_total_paise if relative else None)
         plan = search_plan(intent, filters, cap)
-        return await discover(intent, plan, self.tools, self.provider, self.usage, self.save_search)
+        if expanded:
+            plan = plan.model_copy(update={"limit": 20})
+        return await discover(
+            intent,
+            plan,
+            self.tools,
+            self.provider,
+            self.usage,
+            self.save_search,
+            take=20 if expanded else 5,
+            rerank=not expanded,
+        )
 
     def save_search(self, evidence: SearchEvidence) -> None:
         self.saved.search = evidence
@@ -739,7 +776,8 @@ class GraphState(TypedDict):
 
 async def load(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphState:
     work = runtime.context
-    await work.refresh_cart()
+    if work.cart_control is not None or work.action is not None or not historical_only(work.text):
+        await work.refresh_cart()
     if work.cart_control is not None:
         return {"route": "execute"}
     return {"route": "approve" if work.action is not None else "interpret"}
@@ -764,12 +802,34 @@ async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphSt
     limits = work.saved.constraints
     work.original_limits = limits
     cart = work.cart.items if work.cart else []
+    prior = contextual_search(work)
     context = {
         "profile": work.profile,
         "supported_cuisines": get_args(Cuisine),
         "hard_limits": limits.model_dump(mode="json"),
         "cart": [{"dish": line.dish.name, "quantity": line.quantity} for line in cart[:12]],
         "recommendations": [item.dish.name for item in work.saved.recommendations],
+        "displayed_catalog": {
+            "dishes": [
+                {
+                    "id": item.dish.id,
+                    "name": item.dish.name,
+                    "price_paise": item.dish.unit_price_paise,
+                    "spice": item.dish.spice_level,
+                    "eta": item.dish.eta_minutes,
+                    "rating": item.dish.rating,
+                }
+                for item in prior.dishes
+            ],
+            "restaurants": [
+                {"id": item.restaurant.id, "name": item.restaurant.name}
+                for item in prior.restaurants
+            ],
+            "last_objective": prior.intent.objective,
+            "pairing_main": prior.pairing_main.dish.name if prior.pairing_main else None,
+        }
+        if prior
+        else None,
         "pending_clarification": work.saved.clarification,
         "clarification_intent": (
             work.saved.clarification_intent.model_dump(mode="json", exclude_none=True)
@@ -795,6 +855,28 @@ async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphSt
             }
         )
     ground_preferences(proposal, work.text)
+    ground_objective(proposal, work.text)
+    if previous and previous.objective == "advice" and previous.advice_goal == "avoid":
+        answer = normalized(work.text).strip(".!?")
+        criterion = {
+            "allergens": "allergen",
+            "diet": "diet",
+            "spice": "spice",
+            "price": "price",
+            "budget": "price",
+            "delivery time": "eta",
+        }.get(answer)
+        if criterion:
+            proposal = Intent(
+                kind=IntentKind.DISCOVER,
+                objective="advice",
+                advice_goal="avoid",
+                criterion=Intent.model_validate(
+                    {"kind": "discover", "criterion": criterion}
+                ).criterion,
+            )
+    if proposal.objective != "dish" and not explicit_edit(work.text):
+        proposal.kind = IntentKind.DISCOVER
     if proposal.kind is IntentKind.REPLACE and re.search(
         r"\b(?:something|anything|another dish|a dish) (?:that(?:'s| is) )?less spicy\b"
         r"|\bkuch kam (?:teekha|tikha|spicy)\b",
@@ -804,7 +886,11 @@ async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphSt
         proposal.delegated = proposal.less_spicy = True
         if not re.search(r"\b(?:spice level|spice rating)\b|[0-5]\s*/\s*5", work.text, re.I):
             proposal.min_spice = proposal.max_spice = None
-    spice = spice_range(work.text) if proposal.kind is not IntentKind.REPLACE else None
+    spice = (
+        spice_range(work.text)
+        if proposal.kind is not IntentKind.REPLACE and proposal.objective != "refine"
+        else None
+    )
     if spice:
         proposal.min_spice, proposal.max_spice = spice
     if proposal.kind in MUTATING and not explicit_edit(work.text):
@@ -843,6 +929,14 @@ async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphSt
             raise WorkflowFailure("CITY_MISMATCH")
     try:
         previous_search = work.saved.discovery_limits
+        if proposal.objective == "refine" and prior:
+            work.merge_limits(
+                Intent(
+                    kind=IntentKind.DISCOVER,
+                    **prior.limits.model_dump(exclude={"exclude_allergens"}),
+                    allergens=prior.limits.exclude_allergens,
+                )
+            )
         previous_choice = (
             proposal.option is not None
             or (
@@ -897,7 +991,14 @@ async def execute(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphStat
         work.clear_pending()
     if kind is IntentKind.DISCOVER:
         try:
+            if intent.objective != "dish":
+                await decide_catalog(work, intent)
+                return {"route": "finish"}
             choices = await work.discover(intent)
+            publish_context(
+                work,
+                SearchContext(intent=intent, limits=work.saved.constraints, dishes=choices[:5]),
+            )
         finally:
             if work.temporary_limits is not None:
                 work.saved.constraints = work.temporary_limits
@@ -952,6 +1053,149 @@ async def execute(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphStat
     else:
         work.result = "I can find dishes, modify your cart, help with checkout, and track orders."
     return {"route": "finish"}
+
+
+async def decide_catalog(work: Workflow, intent: Intent) -> None:
+    previous = contextual_search(work)
+    if intent.objective in {"restaurant", "menu"}:
+        await show_restaurants(work, intent, previous)
+        return
+    if intent.objective == "pair":
+        await pair(work, intent, previous)
+        return
+    items = previous.dishes if previous else work.saved.recommendations
+    if intent.objective == "refine":
+        if previous is None or not items:
+            work.ask("Which previous dishes should I use as the comparison?", retain=True)
+            return
+        reference = dish_reference(items, intent, work.text)
+        anchors = [reference] if reference else items
+        if (intent.option or intent.references or intent.dish) and not reference:
+            work.ask("Which displayed dish should I use as the comparison?", retain=True)
+            return
+        ranking = (
+            "eta"
+            if "faster" in intent.changes
+            else (
+                "price"
+                if "cheaper" in intent.changes
+                else "rating"
+                if "better_rated" in intent.changes
+                else previous.intent.ranking
+            )
+        )
+        preferred_fast = previous.prefer_fast or previous.intent.ranking == "eta"
+        if preferred_fast and ranking == "relevance":
+            ranking = "eta"
+        preferences = [*previous.intent.preferences]
+        if "lighter" in intent.changes and "light" not in preferences:
+            preferences = [*preferences[:4], "light"]
+        query = previous.intent.model_copy(
+            update={
+                "objective": "refine",
+                "changes": intent.changes,
+                "ranking": ranking,
+                "preferences": preferences,
+            }
+        )
+        retained = previous.relative_limits.model_copy(deep=True)
+        if set(intent.changes) & {"milder", "spicier"}:
+            retained.min_spice = retained.max_spice = None
+        pool = await work.discover(query, expanded=True, relative=retained)
+        if re.search(r"without (?:increasing|raising) (?:the )?price", work.text, re.I):
+            cap = min(item.dish.unit_price_paise for item in anchors)
+            pool = [item for item in pool if item.dish.unit_price_paise <= cap]
+        if "lighter" in intent.changes:
+            pool = [item for item in pool if item.dish.id not in {old.dish.id for old in anchors}]
+        choices, exact = compare_candidates(
+            anchors, pool, list(intent.changes), prefer_fast=preferred_fast
+        )
+        if work.saved.search:
+            work.saved.search.selected = [item.dish.id for item in choices]
+        if not choices:
+            work.result = (
+                "I found no compatible improvement for that comparison. "
+                "The previous options are still above."
+            )
+            return
+        if exact:
+            if "spicier" in intent.changes:
+                retained.min_spice = min(item.dish.spice_level for item in choices)
+            if "milder" in intent.changes:
+                retained.max_spice = max(item.dish.spice_level for item in choices)
+            if "faster" in intent.changes:
+                retained.max_eta_minutes = max(
+                    (
+                        item.dish.eta_minutes
+                        for item in choices
+                        if item.dish.eta_minutes is not None
+                    ),
+                    default=None,
+                )
+            if "cheaper" in intent.changes:
+                retained.max_total_paise = max(item.dish.unit_price_paise for item in choices)
+        await work.suggest(choices)
+        publish_context(
+            work,
+            SearchContext(
+                intent=query,
+                limits=work.saved.constraints,
+                dishes=choices,
+                prefer_fast=preferred_fast or "faster" in intent.changes,
+                relative_limits=retained,
+            ),
+        )
+        work.result = (
+            "These options improve the requested measures against the previous reference."
+            if exact
+            and set(intent.changes) & {"spicier", "milder", "faster", "cheaper", "better_rated"}
+            else "Here are other compatible choices."
+            if exact
+            else "I found no option that improves every requested measure. Here are the trade-offs."
+        )
+        return
+    if intent.objective == "compare" and previous and previous.restaurants:
+        rows = previous.restaurants
+        choice = min(
+            rows,
+            key=lambda row: (
+                {
+                    "eta": row.restaurant.min_eta_minutes,
+                    "price": row.restaurant.min_price_paise,
+                }.get(intent.criterion or "rating", -row.restaurant.rating),
+                row.restaurant.id,
+            ),
+        ).restaurant
+        work.result = (
+            f"Among the displayed restaurants, I'd pick {choice.name}. It was rated "
+            f"{choice.rating:g}/5, with eligible options from {money(choice.min_price_paise)} "
+            f"and its fastest eligible estimate at {choice.min_eta_minutes} minutes."
+        )
+        return
+    if intent.objective == "value" and not (intent.follows_context and items):
+        query = intent.model_copy(update={"ranking": "price"})
+        items = await work.discover(query, expanded=True)
+        if items:
+            displayed = items[:5]
+            winner = value_pick(displayed)
+            displayed = [
+                row.model_copy(
+                    update={
+                        "reason": (
+                            "Lowest price per rating point among the displayed options"
+                            if row.dish.id == winner.dish.id
+                            else "Among the lower-priced eligible options"
+                        )
+                    }
+                )
+                for row in displayed
+            ]
+            await work.suggest(displayed)
+            publish_context(
+                work, SearchContext(intent=intent, limits=work.saved.constraints, dishes=displayed)
+            )
+            items = displayed
+    advise(work, intent, previous, items)
 
 
 async def approve(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphState:

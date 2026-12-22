@@ -466,6 +466,18 @@ Conversation detail joins the assistant message revision to the corresponding fi
 
 On a cross-restaurant selection, the browser names both restaurants and asks whether to keep the cart or replace it. Conversational switches use a distinct, expiring pending action with an exact dish ID and cart version. Both paths call the same MCP operation. Within the existing profile and cart transaction, replacement removes the old lines and their item-specific quantity targets, validates the new line, preserves order-level limits and advances the cart version. Any rejection rolls back the entire change. A successful change makes the old checkout preview stale. Checkout still requires its own approval.
 
+## Phase 7.2 contextual catalog decisions
+
+Gemini's typed intent separates the commercial action from the catalog objective. The added fields specify dish or restaurant discovery, menu, refinement, comparison, pairing, explanation, advice or value, along with a criterion, named references, relative changes and a pairing main. The LangGraph execution node dispatches those reads before the existing mutation paths. Literal ordering and checkout approvals continue through their existing controllers.
+
+The owned conversation state holds the current and preceding catalog groups. Each contains the applied intent, temporary limits, and at most five displayed stable dish or restaurant records. Numeric attributes and reasons are snapshots from verified tool results. The message journal stores restaurant cards in the existing recommendation event. Old events have an empty restaurant list by default. Cached explanations use the displayed records and need no catalog lookup.
+
+Numeric refinements compare with an explicitly identified card, or the lower median of each oriented measure across the previous group. A higher oriented value means an improvement. Price and ETA are negated, and milder uses negative spice. Candidates that improve every requested measure rank ahead of partial trade-offs. A modest spice decrease comes first among otherwise comparable milder results. The controller carries achieved spice, ETA and price boundaries into subsequent refinements until the user updates the corresponding measure. An independent search resets this context for filtering. Profile and active-cart restrictions always apply.
+
+Restaurant decisions use `search_restaurants` and the restaurant's own rating. Fastest refers to the shortest ETA among eligible dishes. Affordability uses the minimum eligible dish price. A resolved menu uses `get_menu`. Pairing uses `search_dishes` with a single restaurant ID and the remaining combined budget. The main dish and its variants are excluded. When the initial proposal lacks side names, an optional Gemini ranking selects IDs from the verified eligible same-restaurant candidates. The read path cannot add a dish.
+
+Advisory replies identify the actual filter or ask one question when the criterion is missing. Value ranking uses paise per rating point with a denominator floor of one, followed by rating, ETA and stable ID. That heuristic applies only to the displayed comparison set. The response cannot establish portion weight or allergen cross-contact information. Bounded catalog retrieval and the available data limit each comparison.
+
 ## Deployment and limitations
 
 ```mermaid

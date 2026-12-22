@@ -83,6 +83,7 @@ export type Pending = {
   switch_quantity?: number | null;
 };
 export type Recommendation = { restaurant: string; dish: Dish; reason?: string | null };
+export type RestaurantRecommendation = { restaurant: Match; reason: string };
 export type OrderStatus =
   "PLACED" | "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED";
 export type Order = {
@@ -114,6 +115,7 @@ export type Message = {
   text: string;
   artifacts?: {
     recommendations: Recommendation[];
+    restaurants?: RestaurantRecommendation[];
     activity: Activity[];
     cart_snapshot: { cart: Cart | null } | null;
     order_snapshot: { order: Order } | null;
@@ -135,7 +137,7 @@ export type TurnEvent =
   | { type: "turn_started"; turn_id: string }
   | Activity
   | { type: "message_delta"; text: string }
-  | { type: "recommendations"; items: Recommendation[] }
+  | { type: "recommendations"; items: Recommendation[]; restaurants?: RestaurantRecommendation[] }
   | { type: "cart_updated"; cart: Cart | null }
   | { type: "preview_ready" | "approval_required"; action: Pending; revision: number }
   | { type: "order_updated"; order: Order }
