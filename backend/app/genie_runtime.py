@@ -155,6 +155,7 @@ class GenieRuntime:
                         revision=turn.revision,
                         result=message,
                         action=turn.action,
+                        cart_control=turn.cart_control,
                         protected=turn.protected,
                         seal=seal,
                         open_preview=unseal,

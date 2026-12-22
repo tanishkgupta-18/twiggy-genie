@@ -13,7 +13,13 @@ from sqlalchemy.orm import Session
 
 from app.accounts import bearer, require_jwt, unauthorized
 from app.genie_runtime import GenieRuntime
-from app.genie_schemas import ActionRequest, ConversationDetail, ConversationSummary, TurnRequest
+from app.genie_schemas import (
+    ActionRequest,
+    CartTurnRequest,
+    ConversationDetail,
+    ConversationSummary,
+    TurnRequest,
+)
 from app.security import TokenIdentity, TokenPurpose, TokenRejected, authenticate_principal
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
@@ -71,13 +77,13 @@ def detail(conversation_id: UUID, runtime: Genie, owner: Caller) -> Conversation
 async def submit(
     cid: UUID,
     request: Request,
-    command: TurnRequest | ActionRequest,
+    command: TurnRequest | CartTurnRequest | ActionRequest,
     runtime: GenieRuntime,
     owner: TokenIdentity,
     offset: int,
 ) -> StreamingResponse:
     assert owner.session_id is not None
-    turn_id = command.turn_id if isinstance(command, TurnRequest) else command.action_id
+    turn_id = command.action_id if isinstance(command, ActionRequest) else command.turn_id
     reserved = await asyncio.to_thread(
         runtime.store.reserve,
         cid,
@@ -124,7 +130,7 @@ async def submit(
 async def turn(
     conversation_id: UUID,
     request: Request,
-    command: TurnRequest,
+    command: TurnRequest | CartTurnRequest,
     runtime: Genie,
     owner: Caller,
     last_event_id: LastEvent = 0,

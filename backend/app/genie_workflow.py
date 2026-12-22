@@ -18,6 +18,7 @@ from app.commerce_schemas import ActiveCart, CartLine, CartSummary, MenuResult, 
 from app.genie_provider import IntentProvider, ProviderFailure
 from app.genie_schemas import (
     ApprovalPrompt,
+    CartControl,
     CartUpdated,
     ConversationState,
     HardLimits,
@@ -135,6 +136,7 @@ class Workflow:
     cart: CartSummary | None = None
     intent: Intent | None = None
     temporary_limits: HardLimits | None = None
+    cart_control: CartControl | None = None
 
     def ask(self, question: str, *, retain: bool = False) -> None:
         self.saved.clarification = question
@@ -155,6 +157,43 @@ class Workflow:
     def clear_pending(self) -> None:
         self.saved.pending = None
         self.protected = None
+
+    async def controlled_cart_edit(self, control: CartControl) -> None:
+        if control.expected_cart_version != (self.cart.version if self.cart else 0):
+            raise WorkflowFailure("STALE_CART")
+        operation = control.operation
+        if operation == "budget":
+            await self.budget(
+                Intent(kind=IntentKind.BUDGET, max_total_paise=control.new_limit_paise)
+            )
+            return
+        if operation == "review":
+            if self.cart:
+                await self.persist_limits()
+            await self.preview()
+            return
+        if operation in ("add", "quantity"):
+            await self.persist_limits()
+        version = self.cart.version if self.cart else 0
+        if operation == "clear":
+            await self.tools.call("clear_cart", ActiveCart, expected_version=version)
+            self.set_cart(None)
+            self.saved.constraints = HardLimits()
+            self.saved.last_dish_id = None
+        else:
+            name = {
+                "add": "add_to_cart",
+                "remove": "remove_from_cart",
+                "quantity": "update_cart_item",
+            }[operation]
+            arguments: dict[str, object] = {"dish_id": control.dish_id, "expected_version": version}
+            if control.quantity is not None:
+                arguments["quantity"] = control.quantity
+            self.set_cart(await self.tools.call(name, CartSummary, **arguments))
+            self.saved.last_dish_id = control.dish_id if operation != "remove" else None
+        self.clear_pending()
+        await self.emit(CartUpdated(cart=self.cart))
+        self.result = "Your cart was cleared." if operation == "clear" else "Your cart was updated."
 
     def merge_limits(self, intent: Intent) -> None:
         limits = self.saved.constraints
@@ -585,6 +624,8 @@ class GraphState(TypedDict):
 async def load(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphState:
     work = runtime.context
     await work.refresh_cart()
+    if work.cart_control is not None:
+        return {"route": "execute"}
     return {"route": "approve" if work.action is not None else "interpret"}
 
 
@@ -663,6 +704,9 @@ async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphSt
 
 async def execute(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphState:
     work = runtime.context
+    if work.cart_control is not None:
+        await work.controlled_cart_edit(work.cart_control)
+        return {"route": "finish"}
     assert work.intent is not None
     intent = work.intent
     kind = intent.kind
@@ -745,7 +789,11 @@ builder.add_node("interpret", interpret)
 builder.add_node("execute", execute)
 builder.add_node("approve", approve)
 builder.add_edge(START, "load")
-builder.add_conditional_edges("load", route, {"interpret": "interpret", "approve": "approve"})
+builder.add_conditional_edges(
+    "load",
+    route,
+    {"interpret": "interpret", "approve": "approve", "execute": "execute"},
+)
 builder.add_conditional_edges("interpret", route, {"execute": "execute", "finish": END})
 builder.add_edge("execute", END)
 builder.add_edge("approve", END)

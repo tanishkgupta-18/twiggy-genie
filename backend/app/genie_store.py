@@ -15,6 +15,8 @@ from app.commerce_policy import utc_now
 from app.genie_models import Conversation, ConversationMessage, ConversationTurn
 from app.genie_schemas import (
     ActionRequest,
+    CartControl,
+    CartTurnRequest,
     ConversationDetail,
     ConversationState,
     ConversationSummary,
@@ -54,6 +56,7 @@ class ReservedTurn:
     text: str
     action: TrustedAction | None
     protected: str | None
+    cart_control: CartControl | None = None
 
 
 class GenieStore:
@@ -147,9 +150,9 @@ class GenieStore:
         cid: UUID,
         owner: UUID,
         session: UUID,
-        command: TurnRequest | ActionRequest,
+        command: TurnRequest | CartTurnRequest | ActionRequest,
     ) -> ReservedTurn | None:
-        turn_id = command.turn_id if isinstance(command, TurnRequest) else command.action_id
+        turn_id = command.action_id if isinstance(command, ActionRequest) else command.turn_id
         digest = sha256(command.model_dump_json().encode()).hexdigest()
         now = utc_now()
         with Session(self.engine) as db, db.begin():
@@ -181,6 +184,15 @@ class GenieStore:
                     if command.decision == "approve"
                     else ("Declined the displayed action.")
                 )
+            elif isinstance(command, CartTurnRequest):
+                text = {
+                    "add": "Add the selected dish.",
+                    "quantity": "Change the selected quantity.",
+                    "remove": "Remove the selected dish.",
+                    "clear": "Clear the cart.",
+                    "review": "Review my order.",
+                    "budget": "Review a new cart spending limit.",
+                }[command.cart_control.operation]
             else:
                 text = safe_message(command.text).strip()
                 if not text:
@@ -243,6 +255,7 @@ class GenieStore:
                 text,
                 action,
                 protected,
+                command.cart_control if isinstance(command, CartTurnRequest) else None,
             )
 
     def append(self, cid: UUID, turn_id: UUID, event: TurnEvent) -> None:

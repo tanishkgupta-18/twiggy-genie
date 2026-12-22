@@ -335,6 +335,43 @@ Metrics distinguish actual Gemini attempts from MCP calls and include input, out
 
 ## Tests and evaluations
 
+### Frontend and browser verification
+
+With the migrated, seeded backend running on port 8000, use these settings in a frontend PowerShell session. Keep the backend's `ALLOWED_WEB_ORIGINS` aligned with the web origin. Set all three frontend variables for a production start.
+
+```powershell
+$env:TWIGGY_API_URL = 'http://127.0.0.1:8000'
+$env:TWIGGY_WEB_ORIGIN = 'http://127.0.0.1:3000'
+$env:MCP_PUBLIC_URL = 'http://127.0.0.1:8000/mcp'
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run dev -- --hostname 127.0.0.1
+```
+
+Open the landing page, create an account, choose a delivery city, and open Genie. Explore, Preferences, order history and tracking, and the public MCP guide are available from the app. The frontend saves the selected conversation in its URL and keeps credentials in memory or the path-scoped refresh cookie. See the [frontend architecture](ARCHITECTURE.md#frontend-implementation).
+
+For deterministic browser checks, point `DATABASE_URL` at a disposable migrated database with the original catalog and run the fixture backend from `backend`.
+
+```powershell
+$env:MCP_INTERNAL_URL = 'http://127.0.0.1:18007/mcp'
+$env:ALLOWED_MCP_HOSTS = '127.0.0.1:18007'
+$env:ALLOWED_WEB_ORIGINS = 'http://127.0.0.1:13007'
+$env:CATALOG_SERVICE_CLOCK = 'simulation'
+$env:CATALOG_SIMULATED_LOCAL_TIME = '20:00'
+$env:ORDER_ACCEPT_SECONDS = '120'
+$env:ORDER_PREPARE_SECONDS = '240'
+$env:ORDER_SIMULATOR_ENABLED = 'false'
+.\.venv\Scripts\python.exe -m scripts.browser_verify
+```
+
+In a separate shell at the repository root, run Playwright. Use Edge if it is already installed on Windows. To use Playwright Chromium, run `npx playwright install chromium` from `frontend` and omit the channel variable.
+
+```powershell
+$env:TWIGGY_BROWSER_CHANNEL = 'msedge'
+npm.cmd --prefix frontend run test:e2e -- --grep-invert 'live Gemini'
+```
+
+To exercise Gemini through the browser, run the regular Uvicorn application using the same database, port and clock settings and a private `GEMINI_API_KEY`. Set `TWIGGY_LIVE_GEMINI=1` in the frontend test shell and run `npm.cmd --prefix frontend run test:e2e -- --grep 'live Gemini'`. Playwright writes screenshots under `frontend/test-results/phase7`. Hosted proxy, HTTPS cookies and streaming behavior require verification after deployment approval.
+
 Run the checks from the repository root. Set `TWIGGY_TEST_DATABASE_URL` to a disposable local PostgreSQL database whose role can create schemas. Integration tests create and remove their own isolated schemas. PostgreSQL tests skip without that variable. The original-catalog tests need the organizer files. A synthetic fixture covers migration, ingestion and MCP contracts in CI. For the optional automated Inspector workflow, run the pinned Inspector CLI once and set `TWIGGY_INSPECTOR_ENTRY` to the installed package launcher.
 
 ```powershell
@@ -376,8 +413,17 @@ The implementation plan includes pytest for deterministic rules and integration 
 | Phase 5 security and reliability | Ten concurrent placements produced one order and nine consumed-confirmation responses. Eight known injected catalog descriptions were exercised against the original dataset. All tested server lifespans closed with no checked-out database connections. In 20 warm SDK menu calls over loopback, median latency was 22.1 ms and p95 was 28.9 ms. Inspector commands took 632–943 ms including Node process startup. These are local observations. |
 | Phase 6 deterministic regression | 148 tests passed against PostgreSQL, including all 123 earlier tests and 25 new deterministic checks. The prior Inspector workflow passed again. Migration `0004` upgraded, downgraded and re-upgraded. Ruff, strict mypy, compilation, Alembic consistency, all frontend checks, and the production build passed. The assignment and six supplied artifact checksums matched. |
 | Phase 6 live Gemini smoke | Gemini 3.5 Flash-Lite completed English and Hinglish discovery and cart turns, a less-spicy swap, two consent-gated orders and browsing the R007 adversarial catalog fixture. The ₹2,401 order committed only after two separate approvals. Eleven turns used 4,191 input tokens, 1,018 output tokens and 29 MCP calls. Median first SSE event was 34 ms. The run's uncached list-price estimate was $0.0038 USD. [Sanitized evidence and limits](PLAN.md#live-gemini-smoke-evidence) |
+| Phase 7 frontend | Five scripted Edge tests and one independent live Gemini browser test passed through the production Next.js build and actual backend. Playwright checked four viewport sizes, axe audited the landing and workspace, and keyboard checks verified sheet dismissal and focus restoration. The backend suite passed 149 deterministic checks, including Inspector, plus its separate live Gemini check. [Phase 7 evidence](PLAN.md#phase-7-frontend) |
 | Live task success, constraint violation count/rate, calls, latency, token usage and cost | Pending live evaluation. |
 | Evaluation failure, fix and measured rerun | Pending first real run. |
+
+### Rendered frontend
+
+![Twiggy Genie landing page](docs/screenshots/phase7/landing-1440.webp)
+
+![Genie workspace with catalog recommendations](docs/screenshots/phase7/recommendations.webp)
+
+[View desktop, tablet, mobile and live Gemini screenshots](docs/screenshots/phase7/README.md).
 
 ## Deployment and operating constraints
 

@@ -5,11 +5,11 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.account_schemas import AllergenList, RequestModel
 from app.catalog_types import MAX_BUDGET_RUPEES, Diet
-from app.commerce_schemas import CartSummary, DishSummary
+from app.commerce_schemas import CartSummary, DishId, DishSummary, Quantity
 from app.order_schemas import OrderResponse
 
 
@@ -100,6 +100,30 @@ class TurnRequest(RequestModel):
     text: str = Field(min_length=1, max_length=1600)
     expected_revision: int | None = Field(default=None, ge=0)
     preview_ref: UUID | None = None
+
+
+class CartControl(RequestModel):
+    operation: Literal["add", "quantity", "remove", "clear", "review", "budget"]
+    expected_cart_version: int = Field(strict=True, ge=0)
+    dish_id: DishId | None = None
+    quantity: Quantity | None = None
+    new_limit_paise: int | None = Field(default=None, strict=True, ge=1, le=MAX_BUDGET_RUPEES * 100)
+
+    @model_validator(mode="after")
+    def validate_arguments(self) -> "CartControl":
+        if (self.dish_id is not None) != (self.operation in {"add", "quantity", "remove"}):
+            raise ValueError("This operation has different dish requirements")
+        if (self.quantity is not None) != (self.operation == "quantity"):
+            raise ValueError("Only quantity changes require a quantity")
+        if (self.new_limit_paise is not None) != (self.operation == "budget"):
+            raise ValueError("Only budget requests require a new limit")
+        return self
+
+
+class CartTurnRequest(RequestModel):
+    turn_id: UUID
+    expected_revision: int = Field(ge=0)
+    cart_control: CartControl
 
 
 class ActionRequest(RequestModel):

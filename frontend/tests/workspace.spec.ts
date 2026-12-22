@@ -1,0 +1,308 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
+
+const real = process.env.TWIGGY_LIVE_GEMINI === "1";
+const password = "Local-demo-only!9045";
+const dish = "Mysore Masala Dosa";
+const discovery = "Find Mysore Masala Dosa at Chaat Hub 1.";
+
+function shot(page: Page, path: string) {
+  return page.screenshot({
+    path: `test-results/phase7/${path}.png`,
+    animations: "disabled",
+    fullPage: true,
+    maskColor: "#e8ded1",
+    mask: [page.locator(".account-menu small")],
+  });
+}
+
+async function createAccount(page: Page, budget = 500) {
+  await page.goto("/signup");
+  const email = `phase7+${crypto.randomUUID()}@example.com`;
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  const auth = page.waitForResponse((response) => response.url().endsWith("/api/auth/signup"));
+  await page.getByRole("button", { name: "Create account" }).click();
+  const response = await auth;
+  expect(response.status()).toBe(201);
+  const { token } = await response.json();
+  await expect(page.getByRole("heading", { name: "Make it yours." })).toBeVisible();
+  const cookie = (await page.context().cookies()).find((item) => item.name === "twiggy_refresh");
+  expect(cookie?.httpOnly).toBe(true);
+  expect(cookie?.sameSite).toBe("Strict");
+  await page.getByLabel("City").selectOption("Bengaluru");
+  await page.getByLabel("Dietary preference").selectOption("veg");
+  await page.getByLabel("Default budget (₹)").fill(String(budget));
+  await page.getByLabel("Peanut", { exact: true }).check();
+  await expect(page.getByLabel("Peanut", { exact: true })).toBeChecked();
+  return { token, email };
+}
+
+async function start(page: Page) {
+  await page.getByRole("button", { name: "Save and open Genie" }).click();
+  await expect(page.getByRole("heading", { name: "What are you craving?" })).toBeVisible();
+}
+
+async function send(page: Page, text: string) {
+  await page.getByRole("textbox", { name: "Message Genie" }).fill(text);
+  await page.getByRole("button", { name: "Send message" }).click();
+}
+
+async function countOrders(page: Page, token: string) {
+  const result = await page.request.get("/api/orders", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(result.status()).toBe(200);
+  return (await result.json()).orders.length as number;
+}
+
+test("landing and protected routes across widths", async ({ page }) => {
+  test.skip(real);
+  for (const width of [1440, 1280, 768, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Good food. Just ask." })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    if (width === 1440 || width === 390) await shot(page, `landing-${width}`);
+    if (width === 1440) {
+      const audit = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+        .analyze();
+      expect(
+        audit.violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)]),
+      ).toEqual([]);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/orders");
+  await expect(page).toHaveURL(/\/login\?next=/);
+  await expect(page.getByRole("heading", { name: "Welcome back." })).toBeVisible();
+  await shot(page, "login");
+});
+
+test("scripted ordering, refresh, declined approval, status and cancellation", async ({ page }) => {
+  test.skip(real);
+  const { token, email } = await createAccount(page);
+  await shot(page, "onboarding");
+  await start(page);
+  await shot(page, "workspace");
+  const audit = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+    .analyze();
+  expect(audit.violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual(
+    [],
+  );
+  await send(page, "Make it two.");
+  await expect(page.getByText("Which cart item should I change?")).toBeVisible();
+  await send(page, discovery);
+  await expect(page.getByRole("heading", { name: "Recommended dishes" })).toBeVisible();
+  await expect(
+    page.locator(".tool-trace").getByRole("listitem").filter({ hasText: "Find compatible dishes" }),
+  ).toBeVisible();
+  await shot(page, "recommendations");
+  await page.getByRole("button", { name: `Add ${dish}`, exact: true }).click();
+  const cart = page.getByRole("complementary", { name: "Live cart" });
+  await expect(cart.getByText("₹343", { exact: true }).first()).toBeVisible();
+  await cart.getByRole("button", { name: `Increase ${dish} quantity` }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "spending limit" })).toBeVisible();
+  await page.getByRole("button", { name: "Review order" }).click();
+  await expect(page.getByRole("heading", { name: "Review your order" })).toBeVisible();
+  expect(await countOrders(page, token)).toBe(0);
+  await shot(page, "cart-preview");
+  await page.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Review your order" })).toHaveCount(0);
+  expect(await countOrders(page, token)).toBe(0);
+  const refreshed = page.waitForResponse(
+    (response) => response.url().endsWith("/api/auth/refresh") && response.ok(),
+  );
+  await page.reload();
+  await refreshed;
+  await expect(cart.getByText(dish, { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  await page.getByRole("button", { name: "Review order" }).click();
+  await page.getByRole("button", { name: "Confirm order", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Track order" })).toBeVisible();
+  expect(await countOrders(page, token)).toBe(1);
+  await page.getByRole("link", { name: "Track order" }).click();
+  await expect(page.getByRole("heading", { name: "Track your order" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Order progress" })).toBeVisible();
+  await shot(page, "tracking");
+  await page.getByRole("button", { name: "Cancel order", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm cancellation" }).click();
+  await expect(page.getByRole("status")).toHaveText("Cancelled");
+  await page.getByRole("link", { name: "Order history", exact: true }).click();
+  await expect(page.getByRole("link", { name: "View & track" })).toBeVisible();
+  await page.getByRole("link", { name: "Genie", exact: true }).click();
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page).toHaveURL(/\/login/);
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill("wrong-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "didn’t match" })).toBeVisible();
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Genie", exact: true })).toBeVisible();
+});
+
+test("mobile cart, budget, stale preview and separate high-value approval", async ({ page }) => {
+  test.skip(real);
+  const { token } = await createAccount(page);
+  await start(page);
+  const cart = page.getByRole("complementary", { name: "Live cart" });
+  await cart.getByRole("button", { name: "Request a higher limit" }).click();
+  await page.getByLabel("New limit (₹)").fill("3000");
+  await page.getByRole("button", { name: "Review new limit" }).click();
+  await page.getByRole("button", { name: "Approve new limit" }).click();
+  await expect(cart.getByText("₹3,000", { exact: true }).first()).toBeVisible();
+  expect(await countOrders(page, token)).toBe(0);
+  await send(page, discovery);
+  await page.getByRole("button", { name: `Add ${dish}`, exact: true }).click();
+  await expect(cart.getByText(dish, { exact: true })).toBeVisible();
+  await cart.getByRole("button", { name: `Increase ${dish} quantity` }).click();
+  await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("2");
+  await cart.getByRole("button", { name: `Decrease ${dish} quantity` }).click();
+  await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("1");
+  await cart.getByRole("button", { name: `Remove ${dish}` }).click();
+  await expect(cart.getByRole("heading", { name: "Your cart is empty" })).toBeVisible();
+  await page.getByRole("button", { name: `Add ${dish}`, exact: true }).click();
+  await expect(cart.getByText(dish, { exact: true })).toBeVisible();
+  await send(page, "Make it seven.");
+  await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("7");
+  for (const width of [1440, 1280, 768, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    if (width === 1280 || width === 768) await shot(page, `workspace-${width}`);
+  }
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  const menu = page.getByRole("dialog", { name: "Menu" });
+  await expect(menu.getByRole("link", { name: "Preferences" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Open navigation" })).toBeFocused();
+  await page.getByRole("button", { name: "Open cart, 7 items" }).click();
+  await expect(page.getByRole("dialog", { name: "Your cart" })).toBeVisible();
+  await shot(page, "mobile-cart");
+  await page.getByRole("button", { name: "Review order" }).click();
+  await expect(page.getByRole("button", { name: "Approve preview" })).toBeVisible();
+  expect(await countOrders(page, token)).toBe(0);
+  // Simulate a separate authenticated cart edit after the browser received its preview.
+  const separateEdit = await page.request.patch(
+    `${process.env.TWIGGY_API_URL || "http://127.0.0.1:18007"}/api/cart/items/D0001`,
+    { headers: { Authorization: `Bearer ${token}` }, data: { quantity: 8 } },
+  );
+  expect(separateEdit.ok()).toBe(true);
+  await page.getByRole("button", { name: "Approve preview" }).click();
+  await expect(page.getByRole("region", { name: "Order preview" })).toContainText("₹2,744");
+  expect(await countOrders(page, token)).toBe(0);
+  await page.getByRole("button", { name: "Approve preview" }).click();
+  await expect(page.getByRole("heading", { name: "Confirm high-value order" })).toBeVisible();
+  expect(await countOrders(page, token)).toBe(0);
+  await shot(page, "mobile-high-value");
+  await page.getByRole("button", { name: "Confirm high-value order" }).click();
+  await expect(page.getByRole("link", { name: "Track order" })).toBeVisible();
+  expect(await countOrders(page, token)).toBe(1);
+});
+
+test("preferences, explore filters, and explicit masked MCP credentials", async ({ page }) => {
+  test.skip(real);
+  await createAccount(page);
+  await start(page);
+  await page.getByRole("link", { name: "Preferences" }).click();
+  await page.getByLabel("Default budget (₹)").fill("800");
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await expect(page.getByRole("status")).toContainText("Preferences saved");
+  await page.getByRole("link", { name: "Explore" }).click();
+  await page.getByLabel("Search", { exact: true }).fill("Chaat Hub 1");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Chaat Hub 1", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Explore the catalog" })).toBeVisible();
+  await shot(page, "explore");
+  await page.getByRole("link", { name: "MCP integration" }).click();
+  await expect(page.getByRole("heading", { name: "Connect with MCP" })).toBeVisible();
+  await shot(page, "mcp-settings");
+  await page.getByRole("button", { name: "Generate MCP token", exact: true }).click();
+  await expect(page.getByLabel("MCP bearer token", { exact: true })).toHaveAttribute(
+    "type",
+    "password",
+  );
+  await expect(page.getByText(/Expires .*local time/)).toBeVisible();
+  await page.getByRole("button", { name: "Copy token" }).click();
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+});
+
+test("live Gemini through the rendered ordering workflow", async ({ page }) => {
+  test.skip(!real);
+  const { token } = await createAccount(page);
+  await start(page);
+  const discoveryStream = page.waitForResponse((response) => response.url().endsWith("/turns"));
+  await send(page, discovery);
+  await expect(page.getByRole("heading", { name: "Recommended dishes" })).toBeVisible({
+    timeout: 35000,
+  });
+  await expect(
+    page.locator(".tool-trace").getByRole("listitem").filter({ hasText: "Find compatible dishes" }),
+  ).toBeVisible();
+  const terminal = (await (await discoveryStream).text())
+    .split("\n")
+    .find((line) => line.startsWith("data: ") && line.includes('"type":"turn_finished"'));
+  expect(terminal).toBeTruthy();
+  const metrics = JSON.parse(terminal?.slice(6) ?? "{}").metrics;
+  expect(metrics.model_calls).toBeGreaterThan(0);
+  await shot(page, "live-recommendations");
+  await page.getByRole("button", { name: `Add ${dish}`, exact: true }).click();
+  const cart = page.getByRole("complementary", { name: "Live cart" });
+  await expect(cart.getByText(dish, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Review order" }).click();
+  await expect(page.getByRole("heading", { name: "Review your order" })).toBeVisible();
+  expect(await countOrders(page, token)).toBe(0);
+  await page.getByRole("button", { name: "Confirm order", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Track order" })).toBeVisible();
+  expect(await countOrders(page, token)).toBe(1);
+  await page.getByRole("link", { name: "Track order" }).click();
+  await expect(page.getByRole("heading", { name: "Order progress" })).toBeVisible();
+  await shot(page, "live-tracking");
+  console.log(
+    JSON.stringify({
+      provider: "gemini",
+      dish: "D0001",
+      ordersBeforeApproval: 0,
+      ordersAfterApproval: 1,
+      metrics,
+    }),
+  );
+});
+
+test("interrupted SSE resumes the same cart turn", async ({ page }) => {
+  test.skip(real);
+  await createAccount(page);
+  await start(page);
+  await send(page, discovery);
+  const add = page.getByRole("button", { name: `Add ${dish}`, exact: true });
+  await expect(add).toBeEnabled();
+  const attempts: { cursor: string | undefined; body: string | null }[] = [];
+  await page.route("**/api/conversations/*/turns", async (route) => {
+    attempts.push({
+      cursor: route.request().headers()["last-event-id"],
+      body: route.request().postData(),
+    });
+    if (attempts.length > 1) {
+      await route.continue();
+      return;
+    }
+    const actual = await route.fetch();
+    const first = (await actual.text()).split("\n\n")[0];
+    await route.fulfill({
+      status: actual.status(),
+      contentType: "text/event-stream",
+      body: `${first}\n\n`,
+    });
+  });
+  await add.click();
+  const cart = page.getByRole("complementary", { name: "Live cart" });
+  await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("1");
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual({ cursor: "1", body: attempts[0].body });
+});

@@ -5,6 +5,8 @@
       "**",
       "!!**/.next",
       "!!**/node_modules",
+      "!!**/test-results",
+      "!!**/playwright-report",
       "!**/next-env.d.ts",
       "!**/package-lock.json"
     ]
@@ -13,6 +15,7 @@
     "indentStyle": "space",
     "lineWidth": 100
   },
+  "css": { "parser": { "tailwindDirectives": true } },
   "linter": {
     "domains": {
       "next": "recommended",

@@ -601,3 +601,46 @@ async def test_genie_live_gemini_catalog(request: pytest.FixtureRequest) -> None
             final = await measured(user, "Yes, confirm the order.", second["reference"])
             assert event(final, "order_updated")["order"]["total_paise"] == 240100
             assert server.count(Order) == 2 and server.count(ApprovalEvent) == 3
+
+
+@pytest.mark.anyio
+async def test_genie_browser_cart_controls_are_revision_bound_and_replay_safe(
+    genie_live: Live,
+) -> None:
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http)
+        command = {
+            "turn_id": str(uuid4()),
+            "expected_revision": 0,
+            "cart_control": {
+                "operation": "add",
+                "dish_id": "D0001",
+                "expected_cart_version": 0,
+            },
+        }
+        accepted = Chat.events(await http.post(user.root + "/turns", json=command))
+        actual = event(accepted, "cart_updated")["cart"]
+        assert actual["items"][0]["quantity"] == 1
+        assert event(accepted, "turn_finished")["metrics"]["model_calls"] == 0
+        assert Chat.events(await http.post(user.root + "/turns", json=command)) == accepted
+        conflict = {
+            **command,
+            "turn_id": str(uuid4()),
+            "expected_revision": 1,
+        }
+        stale = Chat.events(await http.post(user.root + "/turns", json=conflict))
+        assert event(stale, "turn_error")["code"] == "STALE_CART"
+        assert event(stale, "cart_updated")["cart"] == actual
+        refused = await http.post(
+            user.root + "/turns",
+            json={
+                **conflict,
+                "turn_id": str(uuid4()),
+                "expected_revision": 2,
+                "cart_control": {
+                    "operation": "place_order",
+                    "expected_cart_version": actual["version"],
+                },
+            },
+        )
+        assert refused.status_code == 422 and genie_live.count(Order) == 0
