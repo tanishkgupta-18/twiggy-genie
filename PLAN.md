@@ -1,6 +1,6 @@
 # Twiggy Genie implementation plan
 
-**Status — Phase 8 evaluation completed locally.** Phase 9 and external deployment require separate approval.
+**Status — Revised Phase 9 implemented and verified locally.** The final official replay has provider-limited cases to resume. Phase 10 and external deployment require separate approval.
 
 ## Repository and data inspection
 
@@ -63,7 +63,7 @@ Case 1 also requests spicy food and ETA ≤30 minutes. With minimum spice 4, veg
 | 7.1. Manual verification fixes · implemented locally | Dish-first semantic search, independent discovery limits, durable recommendation cards, explicit restaurant switches, notifications and per-order budget labels. | Run original-catalog Gemini probes, real MCP and PostgreSQL regressions, and scripted plus real-provider browser checks. Record provider failures separately from catalog outcomes. |
 | 7.2. Contextual reasoning · verified locally | Separate dish and restaurant objectives, structured relative refinements, same-restaurant pairing, value, and grounded advice and explanations. | Original-catalog Gemini sequences plus focused reruns, 165 backend tests, seven scripted browser tests and one live browser check. |
 | 8. Integration and evals · executed locally | Frozen grading, live Gemini runner, read-only PostgreSQL oracle, original-case baselines and targeted fixes. | All 40 originals attempted in both full runs. Audited baseline 25/40, first post-fix 39/40, zero observed executed violations. Discrepancies and supplementary checks have separate reporting. |
-| 9. Good-to-have and bonus · pending | Requires verified M1–M6. Polish readable traces, add preference ranking and tracking push. Prioritize Hinglish, then local time and voice if practical. Weather needs a verified source and group orders need a separate ownership/concurrency design. | Personalization never overrides current constraints. Tracking reconnect restores history. Enabled real bonus flows have evidence, with typed fallback and approval for voice. |
+| 9. Good-to-have and bonus · implemented | Past-order ranking, browser voice controls, local meal context and focused Hinglish routing. Group ordering and weather are deferred. | Live Hinglish and breakfast checks passed. Scripted voice and browser regressions passed. The final official replay has 20 passes and 20 provider rate limits, with zero observed executed violations. |
 | 10. Deployment and final verification · pending | Requires Phase 8, completed approved Phase 9 scope, credentials and costs authorized. Deploy, verify, update README and walkthrough. | Public repo created after unlock, HTTPS UI and /mcp work from fresh clients, evaluator mint works, and deployed SSE plus restart are checked. Public files exclude secrets and unauthorized data. Docs give current setup, metrics and code-linked walkthrough. |
 
 ## Rubric traceability
@@ -492,4 +492,12 @@ The [grading contract](docs/verification/phase-8-grading.md) was recorded before
 
 The audited baseline attempted 40 and passed 25. Thirteen completed cases failed and two ended at a provider rate limit. The audit corrected three preliminary passes that presented unrelated cuisines as compatible matches. The first full post-fix run completed 40 and passed 39, with no terminal provider failure. Neither full run recorded an executed constraint violation. Read-only routing of implicit dish requests and focused clarification corrected the reproduced failures. The provider honors short `Retry-After` windows and uses bounded exponential backoff. Focused reruns are recorded separately from the two full cohorts.
 
-The final targeted Gemini reruns passed seven checkout cases and five cuisine cases, with zero executed violations. The regular PostgreSQL suite passed 171 tests. Its two opt-in cases passed separately with Inspector and live Gemini enabled. Seven scripted browser cases and one live checkout passed, along with Ruff, strict mypy, compilation, Alembic consistency, Biome, TypeScript and the production build. All original source hashes matched. Phase 8 changes remain in the local working tree.
+The final targeted Gemini reruns passed seven checkout cases and five cuisine cases, with zero executed violations. The regular PostgreSQL suite passed 171 tests. Its two opt-in cases passed separately with Inspector and live Gemini enabled. Seven scripted browser cases and one live checkout passed, along with Ruff, strict mypy, compilation, Alembic consistency, Biome, TypeScript and the production build. All original source hashes matched. Phase 8 was checkpointed at `7a57d06`.
+
+## Phase 9 personalization and bonus verification
+
+Migration `0005` adds enable and reset controls for completed-order preference memory. The summary is owner-scoped and computed from a bounded order window. Stable catalog IDs and cuisine, spend and spice signals can improve ordering among eligible read-only recommendations. Browser speech recognition populates an editable English or Hindi draft, and replies can be read aloud. Time-aware suggestions use the existing IST service clock. Group orders and weather remain deferred.
+
+The backend passed 181 tests with three live Gemini opt-ins skipped in the regular run. The two Phase 9 opt-ins passed separately, including a ₹228 Hinglish order and a contextual breakfast recommendation. The older live checkout opt-in encountered a Gemini rate limit. Nine scripted and one live Playwright test passed. Inspector verified all eight mandatory tools, and migration, static, production-build and original-source hash checks passed.
+
+The initial live official run passed 38 cases and recovered the two provider errors on retry, for 40/40 with zero executed violations. The final-source replay attempted all 40 and passed all 20 that completed. Gemini rate limited the other 20. The evidence separates the cohorts and includes the exact resume command. [Phase 9 verification](docs/verification/phase-9/report.md)

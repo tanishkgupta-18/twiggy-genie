@@ -3,7 +3,7 @@
 ## Scope and workflow
 
 - The project delivers a Commerce API, an authenticated remote MCP server, and Genie, a web agent that orders through the same MCP tools as external clients. The competition brief in [REQUIREMENTS.md](REQUIREMENTS.md) and the supplied dataset define the contracts. See [ARCHITECTURE.md](ARCHITECTURE.md) and [PLAN.md](PLAN.md) for proposed policies and phase acceptance.
-- Phase 8 evaluates the original competition cases and verifies reliability in isolation. Obtain approval before starting Phase 9. Complete only the current authorized phase, run its acceptance checks, and update PLAN.md and relevant docs. Obtain separate approval before any external deployment.
+- Preserve the official Phase 8 evidence. The approved Phase 9 scope is preference memory, browser voice, time-aware ranking and Hinglish verification. Group ordering and weather are deferred. Complete only the current authorized phase, run its acceptance checks, and update PLAN.md and relevant docs. Obtain separate approval before Phase 10 or external deployment.
 - Inspect the working tree before editing. Preserve supplied IDs, source data, and user changes. Obtain approval for destructive actions, credentials, external integrations, publishing, and deployment. Keep the public repository free of bundled dataset files until redistribution rights are confirmed.
 
 ## Architecture and coding
@@ -17,6 +17,7 @@
 - Keep exactly one stateless Streamable HTTP endpoint at `/mcp`. Authenticate each request before SDK dispatch and derive commerce ownership and checkout channel from its verified capability. Preserve the evaluator mint contract. Keep Gemini proposals outside the controller-only approval and placement path.
 - Keep web access credentials in memory, stream through the same-origin proxy, and preserve the backend's path-scoped HttpOnly refresh cookie. Cart controls send typed revision-bound conversation turns. Use explicit conversation actions for approvals and never send a raw confirmation handle to the browser.
 - Use live IST for opening-hours checks by default, with an explicit simulation switch and injectable test clock. Keep simulated order-status timing separate from delivery ETA. Persist applicable hard constraints before Genie applies a cart mutation and verify ordinary ordering through the eight mandatory MCP tools.
+- Keep preference summaries owner-scoped and separate from checkout profile revisions. Use learned preferences and meal context only to rank eligible recommendations. Browser dictation edits the draft and uses the existing authenticated text and approval flow.
 - Use installed tooling and official documentation. Any additional Codex skill or external MCP integration requires a concrete blocker and owner approval.
 
 ## Security and verification

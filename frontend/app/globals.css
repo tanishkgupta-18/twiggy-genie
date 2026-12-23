@@ -923,11 +923,55 @@ details > .field-grid {
   gap: 5px;
 }
 .composer textarea {
+  min-width: 0;
   border: 0;
   background: transparent;
   resize: none;
   field-sizing: content;
   max-height: 116px;
+}
+.voice-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  max-width: 720px;
+  margin: 0 auto 5px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.voice-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.voice-options select {
+  width: auto;
+  padding: 2px 6px;
+  min-height: 28px;
+}
+.voice-mic,
+.voice-read {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.voice-mic {
+  flex: 0 0 44px;
+  height: 44px;
+}
+.voice-read {
+  width: 32px;
+  height: 30px;
+  margin-top: 6px;
+}
+.voice-recording,
+.voice-mic.recording {
+  color: #993500;
+  font-weight: 700;
 }
 .send-button {
   flex: 0 0 44px;

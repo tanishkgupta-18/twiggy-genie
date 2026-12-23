@@ -56,6 +56,118 @@ async function countOrders(page: Page, token: string) {
   return (await result.json()).orders.length as number;
 }
 
+async function installSpeechSimulation(page: Page) {
+  await page.addInitScript(() => {
+    class Recognition {
+      lang = "";
+      onend?: () => void;
+      onerror?: (event: { error: string }) => void;
+      onresult?: (event: { results: { transcript: string }[][] }) => void;
+      start() {
+        document.body.dataset.recognitionLanguage = this.lang;
+        if (document.body.dataset.speechMode === "denied") {
+          setTimeout(() => this.onerror?.({ error: "not-allowed" }), 0);
+        }
+      }
+      stop() {
+        this.onresult?.({ results: [[{ transcript: document.body.dataset.transcript ?? "" }]] });
+        this.onend?.();
+      }
+      abort() {
+        this.onend?.();
+      }
+    }
+    Object.defineProperty(window, "SpeechRecognition", { value: Recognition });
+    Object.defineProperty(window, "speechSynthesis", {
+      value: {
+        speak: () => {
+          document.body.dataset.speaking = "yes";
+        },
+        cancel: () => {
+          document.body.dataset.speaking = "no";
+        },
+      },
+    });
+  });
+}
+
+test("speech simulation keeps dictation editable and checkout gated", async ({ page }) => {
+  test.skip(real);
+  await installSpeechSimulation(page);
+  const { token } = await createAccount(page);
+  await start(page);
+  await page.getByLabel("Speech language").selectOption("hi-IN");
+  await page.evaluate((value) => {
+    document.body.dataset.transcript = value;
+  }, discovery);
+  await page.getByRole("button", { name: "Start listening" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Listening…" })).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-recognition-language", "hi-IN");
+  await shot(page, "phase9-speech-listening");
+  await page.getByRole("button", { name: "Stop listening" }).click();
+  const composer = page.getByRole("textbox", { name: "Message Genie" });
+  await expect(composer).toHaveValue(discovery);
+  await expect(page.getByRole("heading", { name: "Recommended dishes" })).toHaveCount(0);
+  await composer.fill(discovery.replace(".", ". "));
+  await page.getByRole("button", { name: "Send message" }).click();
+  await page.getByRole("button", { name: "Read response aloud" }).last().click();
+  await expect(page.locator("body")).toHaveAttribute("data-speaking", "yes");
+  await page.getByRole("button", { name: "Stop speaking" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-speaking", "no");
+  await page.getByRole("button", { name: `Add ${dish}`, exact: true }).click();
+  await page.getByRole("button", { name: "Review order" }).click();
+  await expect(page.getByRole("heading", { name: "Review your order" })).toBeVisible();
+  await page.evaluate(() => {
+    document.body.dataset.transcript = "Haan, order confirm karo.";
+  });
+  await page.getByRole("button", { name: "Start listening" }).click();
+  await page.getByRole("button", { name: "Stop listening" }).click();
+  await expect(composer).toHaveValue("Haan, order confirm karo.");
+  expect(await countOrders(page, token)).toBe(0);
+  await composer.clear();
+  await page.getByRole("button", { name: "Confirm order", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Track order" })).toBeVisible();
+  expect(await countOrders(page, token)).toBe(1);
+  await page.evaluate(() => {
+    document.body.dataset.speechMode = "denied";
+  });
+  await page.getByRole("button", { name: "Start listening" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Microphone access was denied" }),
+  ).toBeVisible();
+  await expect(composer).toBeEditable();
+});
+
+test("mobile speech fallback and profile personalization controls", async ({ page }) => {
+  test.skip(real);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "SpeechRecognition", { value: undefined });
+    Object.defineProperty(window, "webkitSpeechRecognition", { value: undefined });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createAccount(page);
+  await start(page);
+  await expect(
+    page.getByText("Microphone input is unavailable here.", { exact: false }),
+  ).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Message Genie" })).toBeEditable();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.goto("/preferences");
+  const enabled = page.getByRole("checkbox", { name: "Use my order history" });
+  await expect(enabled).toBeChecked();
+  await enabled.click();
+  await expect(enabled).not.toBeChecked();
+  await page.reload();
+  await expect(enabled).not.toBeChecked();
+  await enabled.click();
+  await expect(page.getByText("No learned preferences yet.")).toBeVisible();
+  await page.getByRole("button", { name: "Reset learned preferences" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Learned preferences reset" }),
+  ).toBeVisible();
+  await shot(page, "phase9-personalization-mobile");
+});
+
 test("landing and protected routes across widths", async ({ page }) => {
   test.skip(real);
   for (const width of [1440, 1280, 768, 390]) {

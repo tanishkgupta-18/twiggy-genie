@@ -341,6 +341,16 @@ If you choose a dish from another restaurant, select **Keep current cart** or **
 
 External MCP clients can discover the additive `search_dishes` and `replace_cart_restaurant` contracts through `tools/list`. See the [architecture](ARCHITECTURE.md#phase-71-semantic-discovery-and-cart-switching) and [local verification](PLAN.md#phase-71-manual-verification-and-fixes).
 
+## Phase 9 personalization and voice
+
+Upgrade PostgreSQL to Alembic head `0005` before starting the API. **Preferences → Personalization from orders** shows signals from completed deliveries. Disable learning influence with **Use my order history**, or select **Reset learned preferences** to exclude earlier orders from future signals. The recorded orders stay in order history. Genie can use these signals to rank suggestions after eligibility checks. A broad request such as “Suggest something available right now” can also favor dishes suited to the city's local meal period.
+
+The composer offers English and Hindi speech on supported browsers. Start and stop the microphone, review the editable draft, then send. Use the speaker button on an assistant message to read it aloud. Dictation and checkout use the normal authenticated flow. Availability and quality depend on the browser, OS voices, microphone permissions and installed languages. Use HTTPS or trusted localhost and allow microphone access to try it. Typing remains available. Twiggy does not store audio. The browser may send speech to its recognition service. [Speech recognition compatibility](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
+
+The preference API uses the current signed-in user. `GET /api/profile/personalization` shows the summary, `PATCH /api/profile/personalization` accepts `{"enabled":false}` or `{"enabled":true}`, and `POST /api/profile/personalization/reset` resets influence. Group ordering and weather integration are deferred optional features.
+
+The Phase 9 live evaluation reached **40/40** after retrying two provider errors, with zero executed violations. A separate replay on the final Hinglish routing changes had **20 completed passes** and **20 Gemini rate limits**, with zero observed executed violations. The report includes measured costs and latencies, the preserved attempts, a resume command, voice screenshots and the live Hinglish and morning recommendation evidence. [Phase 9 verification](docs/verification/phase-9/report.md)
+
 ## Tests and evaluations
 
 Phase 7.2 adds follow-ups such as “same but cheaper,” “thoda kam tikha,” “which restaurant

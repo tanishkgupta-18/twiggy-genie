@@ -102,6 +102,12 @@ def ground_objective(intent: Intent, text: str) -> None:
         intent.objective = "value"
     elif changes or re.search(r"\bsame but\b", phrase):
         intent.objective = "refine"
+        if re.fullmatch(
+            r"(?:thoda\s+)?(?:aur\s+)?jaldi deliver(?: hone wala)?[.!?]?", phrase.strip()
+        ):
+            intent.references = []
+            intent.dish = None
+            intent.option = None
     elif re.search(r"\bchatpat[aei] aur (?:teekha|tikha)\b", phrase):
         intent.objective = "dish"
         intent.changes = []

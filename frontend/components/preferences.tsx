@@ -4,11 +4,135 @@ import { ArrowRight, CircleCheck, Leaf, MapPin } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useState } from "react";
 import { errorText, jsonBody } from "../lib/http";
-import { allergens, cities, diets, label, type Profile } from "../lib/types";
+import { allergens, cities, diets, label, money, type Profile } from "../lib/types";
 import { useSession } from "./auth";
 import { PageShell } from "./page-shell";
 import { useToast } from "./toasts";
 import { ErrorNotice } from "./ui";
+
+type Favorite = { key: string; name: string; orders: number };
+type Learned = {
+  enabled: boolean;
+  completed_orders: number;
+  dishes: Favorite[];
+  cuisines: Favorite[];
+  restaurants: Favorite[];
+  typical_spend_paise: [number, number] | null;
+  spice_level: number | null;
+};
+
+function OrderPreferences() {
+  const { get } = useSession();
+  const [memory, setMemory] = useState<Learned | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    get<Learned>("profile/personalization", { signal: controller.signal })
+      .then(setMemory)
+      .catch((reason) => {
+        if (!controller.signal.aborted) setError(errorText(reason));
+      });
+    return () => controller.abort();
+  }, [get]);
+
+  async function change(reset: boolean) {
+    if (!memory) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = reset
+        ? await get<Learned>("profile/personalization/reset", { method: "POST" })
+        : await get<Learned>(
+            "profile/personalization",
+            jsonBody({ enabled: !memory.enabled }, "PATCH"),
+          );
+      setMemory(result);
+      setNotice(
+        reset
+          ? "Learned preferences reset. Your order history is kept."
+          : "Personalization setting saved.",
+      );
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="surface padded form-stack">
+      <h2>Personalization from orders</h2>
+      <p className="muted">
+        Use completed orders to rank suggestions that fit your current request and restrictions.
+      </p>
+      {memory && (
+        <>
+          <label className="choice">
+            <input
+              type="checkbox"
+              checked={memory.enabled}
+              disabled={busy}
+              onChange={() => void change(false)}
+            />
+            Use my order history
+          </label>
+          {memory.enabled &&
+            (memory.completed_orders ? (
+              <dl className="form-stack">
+                {(
+                  [
+                    ["Frequent dishes", memory.dishes],
+                    ["Cuisines", memory.cuisines],
+                    ["Restaurants", memory.restaurants],
+                  ] as const
+                ).map(([title, favorites]) => (
+                  <div key={title}>
+                    <dt>
+                      <strong>{title}</strong>
+                    </dt>
+                    <dd>{favorites.map((item) => `${item.name} (${item.orders})`).join(", ")}</dd>
+                  </div>
+                ))}
+                {memory.typical_spend_paise && (
+                  <div>
+                    <dt>
+                      <strong>Typical order spend</strong>
+                    </dt>
+                    <dd>{memory.typical_spend_paise.map(money).join(" – ")}</dd>
+                  </div>
+                )}
+                {memory.spice_level !== null && (
+                  <div>
+                    <dt>
+                      <strong>Most common spice level</strong>
+                    </dt>
+                    <dd>{memory.spice_level}/5</dd>
+                  </div>
+                )}
+              </dl>
+            ) : (
+              <p>No learned preferences yet.</p>
+            ))}
+          <div>
+            <button
+              type="button"
+              className="button outline"
+              disabled={busy}
+              onClick={() => void change(true)}
+            >
+              Reset learned preferences
+            </button>
+          </div>
+        </>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      <ErrorNotice>{error}</ErrorNotice>
+    </section>
+  );
+}
 
 export function Preferences({ onboarding = false }: { onboarding?: boolean }) {
   const { get } = useSession();
@@ -222,6 +346,7 @@ export function Preferences({ onboarding = false }: { onboarding?: boolean }) {
             </button>
           </form>
         )}
+        {!onboarding && profile && <OrderPreferences />}
       </div>
     </PageShell>
   );

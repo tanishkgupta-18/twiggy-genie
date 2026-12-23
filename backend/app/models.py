@@ -70,6 +70,8 @@ class Profile(Base):
         ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     address: Mapped[str | None] = mapped_column(String(500))
+    personalization_enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+    personalization_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     city: Mapped[str | None] = mapped_column(String(32))
     lat: Mapped[float | None]
     lng: Mapped[float | None]

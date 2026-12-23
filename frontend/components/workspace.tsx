@@ -12,15 +12,19 @@ import {
   MapPin,
   Menu as MenuIcon,
   MessageCircle,
+  Mic,
   Plus,
   ShoppingBag,
   Sparkles,
+  Square,
+  Volume2,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorText } from "../lib/http";
+import type { RestaurantRecommendation } from "../lib/types";
 import {
   type Activity,
   type CartControl,
@@ -30,11 +34,11 @@ import {
   type Recommendation,
 } from "../lib/types";
 import { useOrdering } from "../lib/use-ordering";
+import { useVoice } from "../lib/use-voice";
 import { useSession } from "./auth";
-import { useCartSwitch } from "./cart-switch";
 import { ApprovalCard, CartPanel } from "./cart";
+import { useCartSwitch } from "./cart-switch";
 import { DishCard, RestaurantInfo } from "./catalog";
-import type { RestaurantRecommendation } from "../lib/types";
 import { Navigation } from "./page-shell";
 import { Brand, ErrorNotice, Modal } from "./ui";
 
@@ -144,6 +148,9 @@ export function Workspace() {
   const { user, signOut, get } = useSession();
   const router = useRouter();
   const [draft, setDraft] = useState("");
+  const voice = useVoice((text) =>
+    setDraft((value) => [value.trim(), text].filter(Boolean).join(" ").slice(0, 1600)),
+  );
   const [sheet, setSheet] = useState<"history" | "cart" | null>(null);
   const [restaurant, setRestaurant] = useState<string>();
   const [signoutError, setSignoutError] = useState("");
@@ -184,7 +191,7 @@ export function Workspace() {
   function send(event?: FormEvent) {
     event?.preventDefault();
     const text = draft.trim();
-    if (!text || state.loading || state.busy) return;
+    if (!text || state.loading || state.busy || voice.listening) return;
     setDraft("");
     setNearEnd(true);
     void state.submit({ text });
@@ -389,6 +396,23 @@ export function Workspace() {
                       </div>
                     )}
                     <p>{message.text}</p>
+                    {message.role === "assistant" && voice.synthesis && (
+                      <button
+                        type="button"
+                        className="voice-read"
+                        aria-label={
+                          voice.speaking === index ? "Stop speaking" : "Read response aloud"
+                        }
+                        disabled={voice.listening}
+                        onClick={() =>
+                          voice.speaking === index
+                            ? voice.stopSpeaking()
+                            : voice.readAloud(index, message.text)
+                        }
+                      >
+                        {voice.speaking === index ? <Square size={15} /> : <Volume2 size={17} />}
+                      </button>
+                    )}
                   </div>
                   {message.artifacts && (
                     <>
@@ -477,6 +501,30 @@ export function Workspace() {
           </div>
         </div>
         <footer className="composer-area">
+          {(voice.recognition || voice.synthesis) && (
+            <div className="voice-options">
+              <label>
+                Speech language
+                <select
+                  value={voice.language}
+                  onChange={(event) => voice.setLanguage(event.target.value)}
+                  disabled={voice.listening}
+                >
+                  <option value="en-IN">English</option>
+                  <option value="hi-IN">Hindi</option>
+                </select>
+              </label>
+              {voice.listening && (
+                <span className="voice-recording" role="status">
+                  Listening…
+                </span>
+              )}
+            </div>
+          )}
+          {voice.error && <p role="alert">{voice.error}</p>}
+          {voice.recognition === false && (
+            <p>Microphone input is unavailable here. You can type your message.</p>
+          )}
           <form onSubmit={send} className="composer">
             <textarea
               aria-label="Message Genie"
@@ -492,10 +540,21 @@ export function Workspace() {
                 }
               }}
             />
+            {voice.recognition && (
+              <button
+                type="button"
+                className={voice.listening ? "voice-mic recording" : "voice-mic"}
+                aria-label={voice.listening ? "Stop listening" : "Start listening"}
+                disabled={unavailable && !voice.listening}
+                onClick={voice.toggleMicrophone}
+              >
+                {voice.listening ? <Square size={17} /> : <Mic size={19} />}
+              </button>
+            )}
             <button
               className="send-button"
               type="submit"
-              disabled={!draft.trim() || unavailable}
+              disabled={!draft.trim() || unavailable || voice.listening}
               aria-label="Send message"
             >
               <ArrowUp size={22} />

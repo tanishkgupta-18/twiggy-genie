@@ -14,7 +14,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from app.checkout import CheckoutService
-from app.commerce_policy import CommerceError
+from app.commerce_policy import CommerceError, DeliveryPolicy
 from app.config import Settings
 from app.genie_provider import IntentProvider
 from app.genie_schemas import TurnEvent, Usage
@@ -22,8 +22,10 @@ from app.genie_store import GenieStore, ReservedTurn
 from app.genie_tools import GenieTools, WorkflowFailure
 from app.genie_workflow import Workflow, run_graph
 from app.mcp_client import open_mcp_client
+from app.models import Profile
 from app.order_models import ApprovalStage, CheckoutChannel
 from app.order_schemas import CheckoutApproval
+from app.personalization import Preferences, learn
 from app.security import (
     TokenPurpose,
     TokenRejected,
@@ -56,7 +58,13 @@ class GenieRuntime:
         self.settings = settings
         self.store = GenieStore(engine, settings.genie_turn_timeout_seconds)
         self.provider = provider
+        self.delivery = DeliveryPolicy(settings)
         self.tasks: set[asyncio.Task[None]] = set()
+
+    def recommendations_for(self, owner: UUID) -> Preferences:
+        with Session(self.store.engine) as db:
+            profile = db.get(Profile, owner)
+            return learn(db, profile) if profile else Preferences(enabled=False)
 
     def start(self, turn: ReservedTurn) -> None:
         task = asyncio.create_task(self.run(turn))
@@ -161,6 +169,10 @@ class GenieRuntime:
                         open_preview=unseal,
                         record=record,
                         recover_order=recover,
+                        preference_memory=lambda: asyncio.to_thread(
+                            self.recommendations_for, turn.owner
+                        ),
+                        local_time=self.delivery.local_time(),
                     )
                     try:
                         await run_graph(work)

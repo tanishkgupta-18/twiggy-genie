@@ -1,0 +1,27 @@
+{
+  "inspector_protocol": "2025-11-25",
+  "tool_count": 17,
+  "restaurant": "R001",
+  "dish": "D0001",
+  "total_paise": 34300,
+  "eta_minutes": 37,
+  "orders_before_placement": 0,
+  "orders_after": 1,
+  "replay": "CONFIRMATION_CONSUMED",
+  "status_history": [
+    "PLACED",
+    "CANCELLED"
+  ],
+  "cli_elapsed_ms_including_process_start": {
+    "initialize": 1489.1,
+    "tools/list": 909.5,
+    "search_restaurants": 873.3,
+    "get_menu": 1035.9,
+    "add_to_cart": 1208.9,
+    "view_cart": 1039.8,
+    "preview_order": 890.9,
+    "place_order": 851.6,
+    "track_order": 907.5,
+    "cancel_order": 895.9
+  }
+}

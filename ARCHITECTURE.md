@@ -484,6 +484,16 @@ The evaluation runner drives the public web account and Genie SSE routes. Its lo
 
 Each finished attempt appends one sanitized JSONL record. A resumed or explicitly retried case gets a fresh account. Older attempts remain visible and the latest outcome determines case coverage and task success. Provider attempt, response and retry counters remain separate. Public evidence omits credentials, approval handles, free-form lookup strings and raw transcripts. See the [grading contract](docs/verification/phase-8-grading.md) and [verification report](docs/verification/phase-8/report.md).
 
+## Phase 9 personalization, meal context and voice
+
+Migration `0005` adds an enabled flag and reset cutoff to the profile. The authenticated personalization API resolves the user from the web bearer. A bounded query loads at most 30 of the user's latest delivered orders within 180 days and after the reset cutoff, with twice the weight for orders placed in the last 30 days. The view displays up to five dishes, cuisines and restaurants, the middle spend range, and the most common spice level from checkout snapshots. The database keeps order history after reset. Disable suppresses the summary and its influence. Re-enable restores eligible signals after the latest reset. The controls leave the checkout profile revision alone.
+
+Genie loads the preference summary from PostgreSQL through its authenticated owner context when a broad dish recommendation can use it. Only eligible public MCP candidates are reranked by known dish, restaurant and cuisine plus small spice and price matches. Memory stays out of provider input. A requested dish, restaurant, cuisine, meal, style or sort and contextual refinements retain their existing routing. Hard constraints are enforced before display by MCP and rechecked at mutation and checkout.
+
+The existing timezone-aware delivery clock drives the meal context. All supported cities use India Standard Time. An open-ended request with a present-time cue can use breakfast from 06:00, lunch from 11:00, snacks from 16:00, dinner from 19:00 and a lighter late-night option from 23:00 until 06:00. Name-based dish style is an inference over candidates, with normal open-catalog ranking as fallback. The simulator clock can set the period for local demos and tests.
+
+The Web Speech API lives in the browser. The composer accepts editable English (India) or Hindi (India) dictation and waits for Send. An assistant reply can be read aloud and stopped. No audio is routed through Twiggy. Browser speech services may process audio remotely. Checkout uses the same preview reference and authenticated user action after dictation. [Web Speech API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Speech_API)
+
 ## Deployment and limitations
 
 ```mermaid

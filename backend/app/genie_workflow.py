@@ -3,7 +3,7 @@
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import time, timedelta
 from decimal import Decimal
 from typing import Any, Literal, TypedDict, get_args
 from uuid import UUID, uuid4
@@ -60,6 +60,7 @@ from app.genie_search import (
     explicit_edit,
     explicit_order,
     ground_preferences,
+    meal_context,
     search_plan,
     spice_range,
     summary,
@@ -68,6 +69,7 @@ from app.genie_search import (
 from app.genie_tools import Emit, GenieTools, WorkflowFailure
 from app.order_models import ApprovalStage
 from app.order_schemas import OrderResponse, PreviewResponse
+from app.personalization import Preferences
 
 ORDER_APPROVAL = frozenset(
     {
@@ -76,6 +78,7 @@ ORDER_APPROVAL = frozenset(
         "confirm the order",
         "place it",
         "haan order confirm kar do",
+        "haan order confirm karo",
         "ha order confirm kar do",
         "हाँ ऑर्डर कर दो",
     }
@@ -176,6 +179,8 @@ class Workflow:
     temporary_limits: HardLimits | None = None
     original_limits: HardLimits | None = None
     cart_control: CartControl | None = None
+    preference_memory: Callable[[], Awaitable[Preferences]] | None = None
+    local_time: time | None = None
 
     def ask(self, question: str, *, retain: bool = False) -> None:
         self.saved.clarification = question
@@ -334,6 +339,20 @@ class Workflow:
         plan = search_plan(intent, filters, cap)
         if expanded:
             plan = plan.model_copy(update={"limit": 20})
+        contextual = (
+            not expanded
+            and intent.kind is IntentKind.DISCOVER
+            and not intent.follows_context
+            and intent.ranking == "relevance"
+            and not (intent.dish or intent.restaurant or intent.cuisine or intent.cuisines)
+            and not (intent.preferences or intent.meal or plan.queries)
+        )
+        memory = await self.preference_memory() if contextual and self.preference_memory else None
+        meal = (
+            meal_context(self.text, self.local_time)
+            if contextual and self.local_time and (intent.city or self.profile.get("city"))
+            else None
+        )
         return await discover(
             intent,
             plan,
@@ -343,6 +362,8 @@ class Workflow:
             self.save_search,
             take=20 if expanded else 5,
             rerank=not expanded,
+            memory=memory,
+            meal=meal,
         )
 
     def save_search(self, evidence: SearchEvidence) -> None:
@@ -859,6 +880,11 @@ async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphSt
         )
     ground_preferences(proposal, work.text)
     ground_objective(proposal, work.text)
+    if re.fullmatch(
+        r"(?:cart dikhao|(?:cart|order) ka total kitna hai)[.!?]?",
+        normalized(work.text),
+    ):
+        proposal = Intent(kind=IntentKind.CART)
     if selection := displayed_add(work.text):
         proposal = Intent(kind=IntentKind.ADD, option=selection[0], quantity=selection[1])
     if vague_food_request(work.text) and previous is None:

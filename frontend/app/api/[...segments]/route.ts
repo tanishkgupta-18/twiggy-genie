@@ -6,11 +6,11 @@ export const dynamic = "force-dynamic";
 const uuid = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const permits: Record<string, RegExp> = {
   GET: new RegExp(
-    `^(auth/me|profile|cart|restaurants(?:/R[0-9]{3}/menu)?|orders(?:/${uuid})?|conversations(?:/${uuid})?)$`,
+    `^(auth/me|profile(?:/personalization)?|cart|restaurants(?:/R[0-9]{3}/menu)?|orders(?:/${uuid})?|conversations(?:/${uuid})?)$`,
   ),
-  PATCH: /^profile$/,
+  PATCH: /^profile(?:\/personalization)?$/,
   POST: new RegExp(
-    `^(auth/(?:login|signup|refresh|logout|mcp-token)|orders/${uuid}/cancel|conversations(?:/${uuid}/(?:turns|actions))?)$`,
+    `^(auth/(?:login|signup|refresh|logout|mcp-token)|profile/personalization/reset|orders/${uuid}/cancel|conversations(?:/${uuid}/(?:turns|actions))?)$`,
   ),
 };
 

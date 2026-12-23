@@ -26,6 +26,7 @@ from app.genie_runtime import GenieRuntime
 from app.mcp_server import MCP_PATH, MCPMount, create_mcp_runtime
 from app.order_api import router as orders_router
 from app.order_lifecycle import run_simulator
+from app.personalization import router as personalization_router
 
 
 class Liveness(BaseModel):
@@ -81,6 +82,7 @@ def create_app(
     app.include_router(commerce_router)
     app.include_router(orders_router)
     app.include_router(genie_router)
+    app.include_router(personalization_router)
     app.add_middleware(MCPMount)
     app.exception_handler(CommerceError)(handle_commerce_error)
 

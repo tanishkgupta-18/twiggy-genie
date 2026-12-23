@@ -2,13 +2,22 @@
 
 import re
 from collections.abc import Callable
+from datetime import time
 from typing import Any, cast, get_args
 
-from app.commerce_schemas import Cuisine, DishSearchFilters, DishSearchResult
+from app.commerce_schemas import Cuisine, DishMatch, DishSearchFilters, DishSearchResult
 from app.discovery import normalized_name
 from app.genie_provider import IntentProvider, ProviderFailure
-from app.genie_schemas import FoodPreference, Intent, Recommendation, SearchEvidence, Usage
+from app.genie_schemas import (
+    FoodPreference,
+    Intent,
+    IntentKind,
+    Recommendation,
+    SearchEvidence,
+    Usage,
+)
 from app.genie_tools import GenieTools
+from app.personalization import Preferences
 
 STYLES = {
     "sweet": ("custard", "gulab jamun", "rasmalai", "brownie", "chikki"),
@@ -76,6 +85,8 @@ PORTIONS = {
     "ten": 10,
 }
 ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+HINDI_ORDINALS = {"pehle": 1, "doosre": 2, "dusre": 2, "teesre": 3, "chauthhe": 4, "paanchve": 5}
+HINDI_PORTIONS = {"ek": 1, "do": 2, "teen": 3, "chaar": 4, "paanch": 5}
 
 
 def vague_food_request(text: str) -> bool:
@@ -83,12 +94,21 @@ def vague_food_request(text: str) -> bool:
 
 
 def displayed_add(text: str) -> tuple[int, int] | None:
-    """Resolve only orders of the form 'add [quantity of] option N'."""
+    """Resolve explicit requests to add a numbered recommendation."""
+    phrase = " ".join(text.split()).strip(".!?")
+    roman_hindi = re.fullmatch(
+        rf"({'|'.join(HINDI_ORDINALS)}) wale (?:ke )?"
+        rf"({'|'.join(HINDI_PORTIONS)}) add(?: kar do| karo)?",
+        phrase,
+        flags=re.I,
+    )
+    if roman_hindi:
+        return HINDI_ORDINALS[roman_hindi[1].lower()], HINDI_PORTIONS[roman_hindi[2].lower()]
     match = re.fullmatch(
         r"(?:please\s+)?add\s+(?:(\w+)\s+of\s+)?(?:the\s+)?"
         r"(?:option\s+([1-5])|(first|second|third|fourth|fifth)\s+option)"
         r"(?:\s+to\s+(?:my|the)\s+cart)?(?:\s+please)?",
-        " ".join(text.split()).strip(".!?"),
+        phrase,
         flags=re.I,
     )
     if match is None:
@@ -129,6 +149,8 @@ def descriptive_dish(text: str, proposed_name: str | None) -> tuple[str, int | N
 
 
 def explicit_edit(text: str) -> bool:
+    if displayed_add(text) is not None:
+        return True
     return bool(
         (EDIT_CUE.search(text) or ORDER_CUE.search(text)) and not EDIT_NEGATION.search(text)
     )
@@ -151,6 +173,10 @@ def spice_range(text: str) -> tuple[int, int] | None:
 
 
 def ground_preferences(intent: Intent, text: str) -> None:
+    if intent.kind == IntentKind.DISCOVER and (
+        servings := re.search(rf"\b({'|'.join(HINDI_PORTIONS)}) logon ke liye\b", text, re.I)
+    ):
+        intent.quantity = HINDI_PORTIONS[servings[1].lower()]
     cuisines = [
         name
         for name in get_args(Cuisine)
@@ -251,6 +277,20 @@ REASONS = {
 FUZZY_ALTERNATIVE = "Similar eligible dish name"
 
 
+def meal_context(text: str, local_time: time) -> str | None:
+    if not re.search(r"\b(?:right now|now|at this time|abhi|iss waqt)\b|अभी", text, re.I):
+        return None
+    if 6 <= local_time.hour < 11:
+        return "breakfast"
+    if 11 <= local_time.hour < 16:
+        return "lunch"
+    if 16 <= local_time.hour < 19:
+        return "snack"
+    if 19 <= local_time.hour < 23:
+        return "dinner"
+    return "late night"
+
+
 async def discover(
     intent: Intent,
     plan: DishSearchFilters,
@@ -261,6 +301,8 @@ async def discover(
     *,
     take: int = 5,
     rerank: bool = True,
+    memory: Preferences | None = None,
+    meal: str | None = None,
 ) -> list[Recommendation]:
     evidence = SearchEvidence()
     publish(evidence)
@@ -311,6 +353,14 @@ async def discover(
             if any(row.dish.id in ids for row in rows):
                 rows.sort(key=lambda row: ids.get(row.dish.id, len(ranking.items)))
                 evidence.reranked = True
+
+    def meal_fit(row: DishMatch) -> bool:
+        return meal is not None and style_score(
+            row.dish.name, row.restaurant.cuisine, "light" if meal == "late night" else meal
+        )
+
+    if meal or (memory and memory.completed_orders):
+        rows.sort(key=lambda row: (meal_fit(row), memory.score(row) if memory else 0), reverse=True)
     chosen: list[Recommendation] = []
     families: set[str] = set()
     for row in rows:
@@ -328,6 +378,12 @@ async def discover(
         )
         if intent.dish and row.match == "fuzzy":
             reason = FUZZY_ALTERNATIVE
+        elif meal_fit(row):
+            reason = (
+                "A lighter late-night option"
+                if meal == "late night"
+                else f"A {meal}-style option for this time of day"
+            )
         chosen.append(Recommendation(restaurant=row.restaurant.name, dish=row.dish, reason=reason))
         if len(chosen) == take:
             break
