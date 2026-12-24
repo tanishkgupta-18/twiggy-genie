@@ -496,6 +496,8 @@ The Web Speech API lives in the browser. The composer accepts editable English (
 
 ## Deployment and limitations
 
+Phase 10.1 prepares the Render and Vercel configurations. The competition release uses Neon’s pooled owner connection for runtime and the direct owner connection for migrations and private seeding. Both use certificate and hostname verification. The owner has broad database privileges and the restricted runtime role is deferred. Browser access stays on the Vercel origin through the Node streaming proxy, while external MCP clients connect directly to Render. The Render start script uses loopback for Genie's internal MCP. [Production settings and acceptance gates](docs/deployment-phase-10.1.md)
+
 ```mermaid
 flowchart LR
     GitHub[Public GitHub repo] --> CI[GitHub Actions]

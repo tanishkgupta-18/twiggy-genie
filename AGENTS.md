@@ -3,7 +3,7 @@
 ## Scope and workflow
 
 - The project delivers a Commerce API, an authenticated remote MCP server, and Genie, a web agent that orders through the same MCP tools as external clients. The competition brief in [REQUIREMENTS.md](REQUIREMENTS.md) and the supplied dataset define the contracts. See [ARCHITECTURE.md](ARCHITECTURE.md) and [PLAN.md](PLAN.md) for proposed policies and phase acceptance.
-- Preserve the official Phase 8 evidence. The approved Phase 9 scope is preference memory, browser voice, time-aware ranking and Hinglish verification. Group ordering and weather are deferred. Complete only the current authorized phase, run its acceptance checks, and update PLAN.md and relevant docs. Obtain separate approval before Phase 10 or external deployment.
+- Preserve the official evaluation evidence. Scope Phase 10.1 to local production preparation for Vercel, Render, Neon and Gemini. Group ordering and weather remain deferred. Obtain separate approval before creating hosted resources, enabling paid services or deploying externally.
 - Inspect the working tree before editing. Preserve supplied IDs, source data, and user changes. Obtain approval for destructive actions, credentials, external integrations, publishing, and deployment. Keep the public repository free of bundled dataset files until redistribution rights are confirmed.
 
 ## Architecture and coding

@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: python
+    region: ohio
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: python -m pip install uv==0.14.0 && uv sync --project backend --locked --no-dev
+    startCommand: bash deploy/render-start.sh
+    healthCheckPath: /health/ready
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.14"
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: NEON_PRODUCTION_DIRECT_HOST
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_ISSUER
+        sync: false
+      - key: GENIE_PREVIEW_ENCRYPTION_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: ALLOWED_WEB_ORIGINS
+        sync: false
+      - key: ALLOWED_MCP_HOSTS
+        sync: false
+      - key: ALLOWED_MCP_ORIGINS
+        sync: false
+      - key: EVAL_TOKEN_ENABLED
+        value: "false"
+      - key: CATALOG_SERVICE_CLOCK
+        value: live
+      - key: ORDER_SIMULATOR_ENABLED
+        value: "true"

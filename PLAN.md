@@ -1,6 +1,6 @@
 # Twiggy Genie implementation plan
 
-**Status — Revised Phase 9 implemented and verified locally.** The final official replay has provider-limited cases to resume. Phase 10 and external deployment require separate approval.
+**Status — Phase 10.2 production database migrated and seeded.** The competition release uses the verified pooled owner login, with the restricted runtime login deferred. Hosted deployment remains pending. The Phase 9 final official replay has provider-limited cases to resume.
 
 ## Repository and data inspection
 
@@ -64,7 +64,10 @@ Case 1 also requests spicy food and ETA ≤30 minutes. With minimum spice 4, veg
 | 7.2. Contextual reasoning · verified locally | Separate dish and restaurant objectives, structured relative refinements, same-restaurant pairing, value, and grounded advice and explanations. | Original-catalog Gemini sequences plus focused reruns, 165 backend tests, seven scripted browser tests and one live browser check. |
 | 8. Integration and evals · executed locally | Frozen grading, live Gemini runner, read-only PostgreSQL oracle, original-case baselines and targeted fixes. | All 40 originals attempted in both full runs. Audited baseline 25/40, first post-fix 39/40, zero observed executed violations. Discrepancies and supplementary checks have separate reporting. |
 | 9. Good-to-have and bonus · implemented | Past-order ranking, browser voice controls, local meal context and focused Hinglish routing. Group ordering and weather are deferred. | Live Hinglish and breakfast checks passed. Scripted voice and browser regressions passed. The final official replay has 20 passes and 20 provider rate limits, with zero observed executed violations. |
-| 10. Deployment and final verification · pending | Requires Phase 8, completed approved Phase 9 scope, credentials and costs authorized. Deploy, verify, update README and walkthrough. | Public repo created after unlock, HTTPS UI and /mcp work from fresh clients, evaluator mint works, and deployed SSE plus restart are checked. Public files exclude secrets and unauthorized data. Docs give current setup, metrics and code-linked walkthrough. |
+| 10.1 Production preparation · local | Prepare Render and Vercel configs, Neon TLS, private migrations and seed, security review and rollback. | Local verification and dashboard runbook. No production service creation. |
+| 10.2 Production database | Verify direct and pooled Neon TLS and identity, apply Alembic through `0005`, and seed the authorized catalog privately. | Pooled query confirmed `0005`, 120 restaurants and 3,000 dishes, with zero orphans or quarantines. Owner runtime approved for the competition release. |
+| 10.4 Render backend deployment | Publish the verified configuration, deploy one Ohio Free web service with the existing Neon pooler, and run the public checks. | Local checks and production Neon target passed. Dashboard deployment and public HTTPS checks are pending. |
+| Hosted frontend and end-to-end acceptance · pending | Requires separate approval before creating the Vercel project. | Verify live HTTPS UI, evaluator mint, MCP ingress, SSE replay, provider quota and cold starts. |
 
 ## Rubric traceability
 
@@ -501,3 +504,9 @@ Migration `0005` adds enable and reset controls for completed-order preference m
 The backend passed 181 tests with three live Gemini opt-ins skipped in the regular run. The two Phase 9 opt-ins passed separately, including a ₹228 Hinglish order and a contextual breakfast recommendation. The older live checkout opt-in encountered a Gemini rate limit. Nine scripted and one live Playwright test passed. Inspector verified all eight mandatory tools, and migration, static, production-build and original-source hash checks passed.
 
 The initial live official run passed 38 cases and recovered the two provider errors on retry, for 40/40 with zero executed violations. The final-source replay attempted all 40 and passed all 20 that completed. Gemini rate limited the other 20. The evidence separates the cohorts and includes the exact resume command. [Phase 9 verification](docs/verification/phase-9/report.md)
+
+## Phase 10.1 production preparation
+
+The production configuration, operator migration and seed instructions, environment inventory, risk assessment and rollback steps are in the deployment runbook. Phase 9 was already checkpointed. Local checks passed for 65 targeted tests including MCP Inspector, lifecycle restart recovery and production cookie settings. A disposable PostgreSQL instance verified TLS and hostname rejection. A production-mode frontend streamed and replayed a Genie turn through the proxy. Alembic and source hashes matched.
+
+Production Neon, Render and Vercel checks remain gated on approval to create or deploy services. Confirm hosted dataset access with the organizer, and review cold-start tolerance and Gemini capacity before handing the public URL to evaluators. [Runbook and verification record](docs/deployment-phase-10.1.md)
