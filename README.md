@@ -1,15 +1,31 @@
 # Twiggy Genie
 
-Twiggy Genie is an AI food-ordering project for the India AI Open. The commerce backend serves a seeded restaurant catalog, carts and simulated orders through REST and authenticated MCP. Genie's conversation backend uses the same MCP tools for discovery, cart revisions, checkout and tracking. The chat UI is the next phase.
+Twiggy Genie is an AI food-ordering project for the India AI Open. The live web app and external MCP clients use the same seeded catalog, carts and simulated orders. Genie uses the authenticated MCP tools for discovery, cart revisions, checkout and tracking.
 
-**Current status:** Phase 4 adds explicit budget approval, secure checkout and durable order tracking and cancellation. The web UI remains a foundation page. MCP and Genie are later phases.
+## Live submission
+
+| Service | URL |
+|---|---|
+| Frontend | [Open Twiggy Genie](https://twiggy-genie-self-three.vercel.app/) |
+| Backend | [Render API](https://twiggy-genie-api-7h9v.onrender.com) |
+| MCP | [Streamable HTTP endpoint](https://twiggy-genie-api-7h9v.onrender.com/mcp) |
+| Evaluator token | [`POST /api/eval/token`](https://twiggy-genie-api-7h9v.onrender.com/api/eval/token) |
 
 - [Competition requirements](REQUIREMENTS.md)
 - [Architecture, API and MCP contracts](ARCHITECTURE.md)
 - [Dataset findings, phase gates and evaluation plan](PLAN.md)
 - [Repository working instructions](AGENTS.md)
 
-## Planned experience
+## Mandatory competition requirements
+
+| Requirement | Implementation |
+|---|---|
+| M1 · Auth and profile | Signup, login, address, diet, allergens, default budget and per-user carts and orders. |
+| M2 · Commerce | Filtered restaurant and dish discovery, menus, versioned carts, preparation plus travel ETA, closed-venue checks and simulated lifecycle through delivery. |
+| M3 · MCP | Authenticated remote Streamable HTTP, eight mandatory typed tools and expiry-checked checkout confirmation. |
+| M4 · Genie | Multi-turn ordering through the same tools, one clarifying question when essential, and explicit approval of a preview. |
+| M5 · Guardrails | Backend diet, allergen, budget and availability rules, separate approval above ₹2,000, and catalog data treated as untrusted. |
+| M6 · Evaluations | Reproducible runner for all 40 original intents, with task success, constraint violations, tool calls, latency and cost below. |
 
 The web app supports signup and onboarding, dietary and allergen preferences, chat with live tool activity, a synchronized cart and order timeline. Genie shows actual menu items and explains conflicts with location, diet, allergies, budget and delivery constraints. It previews the payable total and waits for explicit approval, with a separate prompt above ₹2,000.
 
@@ -228,10 +244,10 @@ simulated progression can finish before the separately returned estimated ETA.
 
 ## Evaluator token and MCP
 
-Run the local database migrations and catalog import above. Set `EVAL_TOKEN_ENABLED=true` in the backend environment. To reproduce the examples with the organizer catalog, explicitly set `CATALOG_SERVICE_CLOCK=simulation` and `CATALOG_SIMULATED_LOCAL_TIME=20:00` before starting Uvicorn. The default uses current IST. In PowerShell, mint a fresh evaluator profile.
+Mint a fresh evaluator profile against the public backend in PowerShell. For local use, run the migrations and private catalog import above, set `EVAL_TOKEN_ENABLED=true` and change the base URL to `http://localhost:8000`. Hosted catalog hours use current IST. To reproduce the sample calls locally at a fixed time, set `CATALOG_SERVICE_CLOCK=simulation` and `CATALOG_SIMULATED_LOCAL_TIME=20:00` before starting Uvicorn.
 
 ```powershell
-$twiggyApiBaseUrl = 'http://localhost:8000'
+$twiggyApiBaseUrl = 'https://twiggy-genie-api-7h9v.onrender.com'
 $twiggyEvalProfile = @{
   diet = 'veg'
   allergens = @('peanuts')
@@ -247,7 +263,7 @@ The response is `{"token":"<bearer>"}`. The endpoint accepts `veg`, `jain`, `egg
 
 ### Connect with MCP Inspector
 
-The backend uses the official Python MCP SDK 2.4.0 and stateless Streamable HTTP with JSON responses at exactly `http://localhost:8000/mcp`. The server authenticates initialization, discovery and tool calls. The pinned Inspector 2.5.0 was exercised with Node 24.19.0. For the GUI, run `npx.cmd --yes '@modelcontextprotocol/inspector@2.5.0'`, select **Streamable HTTP**, enter the URL, add the bearer header to the server's request headers, then connect and list tools. [Inspector connection settings](https://github.com/modelcontextprotocol/inspector/blob/main/docs/mcp-server-configuration.md) · [Inspector CLI guide](https://github.com/modelcontextprotocol/inspector/blob/main/docs/cli-smoke-testing.md)
+The official Python MCP SDK 2.4.0 serves stateless Streamable HTTP with JSON responses at exactly `https://twiggy-genie-api-7h9v.onrender.com/mcp`. The server authenticates initialization, discovery and tool calls. For the GUI, run `npx.cmd --yes '@modelcontextprotocol/inspector@2.5.0'`, select **Streamable HTTP**, enter the URL, add the bearer header to the server's request headers, then connect and list tools. [Inspector connection settings](https://github.com/modelcontextprotocol/inspector/blob/main/docs/mcp-server-configuration.md) · [Inspector CLI guide](https://github.com/modelcontextprotocol/inspector/blob/main/docs/cli-smoke-testing.md)
 
 ```powershell
 $twiggyInspector = @('--yes', '@modelcontextprotocol/inspector@2.5.0', '--cli',
@@ -283,7 +299,7 @@ Keep the token and confirmation ID private. Use IDs from live search and menu re
 
 ### Ordering contract
 
-The examples use all eight mandatory tools. Ordering within the saved budget and up to ₹2,000 requires only the mandatory tools. The seven additional tools handle edits, explicit resets and advanced ordering: `update_cart_item`, `remove_from_cart`, `replace_cart_item`, `clear_cart`, `set_cart_constraints`, `confirm_cart_budget_change` and `acknowledge_high_value_order`. Use `tools/list` for exact JSON schemas and see the [tool contract table](ARCHITECTURE.md#commerce-api-and-mcp-interfaces) for inputs, results and side effects. Prices and budgets on search inputs use integer rupees. Cart and order money and arguments ending in `_paise` use integer paise.
+The eight mandatory tools are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order` and `cancel_order`. Ordering within the saved budget and up to ₹2,000 requires only these tools. The other nine cover dish search, cart and restaurant edits, constraints and advanced approvals. Prices and budgets on search inputs use integer rupees. Cart and order money and arguments ending in `_paise` use integer paise. [All 17 tool contracts](ARCHITECTURE.md#mcp-tools)
 
 Search and menu filters apply to the current call. Before changing the cart, persist hard limits with `set_cart_constraints`, for example `{"max_total_paise":45000,"exclude_allergens":["soya"],"max_eta_minutes":45}`. Saved profile restrictions and declared cart limits apply throughout checkout. An external client must forward any additional restrictions its user provided.
 
@@ -430,7 +446,22 @@ npm.cmd --prefix frontend run typecheck
 npm.cmd --prefix frontend run build
 ```
 
-### Phase 8 official sample evaluation
+### Final official evaluation
+
+The final source passed **40 of 40** original cases in one fresh run, with zero failed cases, zero terminal provider errors and zero executed constraint violations. It averaged **2.95 MCP calls per case**. Mean latency was **4.09 s**, p95 was **7.45 s**, and median first SSE was **60.5 ms**. Gemini reported **38,461 input** and **7,272 output** tokens, for **$0.02972 estimated list price**. Two nonterminal provider failures and one recorded provider retry occurred within the run. The separate first run passed 38 of 40, with one task failure and one terminal rate limit. [Measured results](docs/verification/final-stabilization/final.summary.json) · [Setup and reproduction commands](docs/verification/final-stabilization.md#official-evaluation) · [Grading and fixture limits](docs/verification/phase-8-grading.md)
+
+After configuring the disposable evaluation database and private Gemini key, start the launcher from `backend` in one PowerShell session and run the second command from `backend` in another session with the same database configuration. [Evaluation setup](docs/verification/phase-8/report.md#reproduction)
+
+```powershell
+# Server session
+$env:MCP_INTERNAL_URL = 'http://127.0.0.1:18080/mcp'
+.\.venv\Scripts\python.exe -m scripts.serve_evaluation --port 18080 --trace ../evals/artifacts/submission-trace.jsonl
+
+# Runner session
+.\.venv\Scripts\python.exe -m scripts.run_official_evaluation --url http://127.0.0.1:18080 --output ../evals/artifacts/submission.jsonl --trace ../evals/artifacts/submission-trace.jsonl --pace 5 --concurrency 2
+```
+
+### Phase 8 evaluation history
 
 The runner submits the original 40 inputs to the live Gemini and LangGraph application over authenticated HTTP, with Genie using the official MCP client over Streamable HTTP. Each case gets a fresh account and conversation. A read-only PostgreSQL oracle verifies catalog eligibility, cart state, approvals and committed orders. The source file is pinned by SHA-256. Semantic judgments use documented catalog-based criteria. [Grading contract](docs/verification/phase-8-grading.md) · [Reproduction and walkthrough](docs/verification/phase-8/report.md) · [Final production stabilization results](docs/verification/final-stabilization.md)
 
@@ -470,6 +501,6 @@ The Pune paneer-biryani request and the missing Spice House 7 name stay in the o
 
 ## Deployment and operating constraints
 
-The prepared release uses Vercel for Next.js, Render for FastAPI and public MCP, and Neon for PostgreSQL. The runbook specifies dashboard settings, private schema migration and catalog seeding, production environment keys, acceptance checks and rollback. Hosted HTTPS, managed database interoperability, cold-start limits and public MCP remain release gates. [Phase 10.1 runbook](docs/deployment-phase-10.1.md) · [Deployment architecture](ARCHITECTURE.md#deployment-and-limitations)
+The live release uses Vercel for Next.js, Render for FastAPI and public MCP, and Neon for PostgreSQL. Hosted HTTPS, database readiness and authenticated public MCP have been verified. Render's Free service can spin down when idle. The runbook covers dashboard settings, migrations, private catalog seeding and rollback. [Deployment runbook](docs/deployment-phase-10.1.md) · [Deployment architecture](ARCHITECTURE.md#deployment-and-limitations)
 
 The project simulates orders and calculates approximate delivery times. City-centroid fallback is labeled in responses when the user has supplied no coordinates. Allergy checks use the supplied labels and conservative policy for unknown data. The catalog lacks cross-contact information. Prices come from the catalog, and the simulated total has no delivery fee or tax. Authentication, order ownership checks, replay controls and database transactions are enforced by the backend design. Dataset strings and raw tool payloads are kept out of privileged instructions, and public traces are sanitized.

@@ -1,6 +1,6 @@
 # Twiggy Genie architecture
 
-**Approved for phased implementation.** The exact evaluator contract comes from [REQUIREMENTS.md](REQUIREMENTS.md). Catalog facts and discrepancies are in [PLAN.md](PLAN.md). Implementation status and authorized scope are tracked there.
+This document describes the deployed competition implementation. The exact evaluator contract is in [REQUIREMENTS.md](REQUIREMENTS.md). Catalog discrepancies and implementation history are in [PLAN.md](PLAN.md).
 
 ## System and technology
 
@@ -464,7 +464,7 @@ After the initial retrieval, Genie can do one more search with broader name sign
 
 Conversation detail joins the assistant message revision to the corresponding finished SSE journal. It returns completed tool activity, recommendation cards and historical cart and order snapshots. Preview and approval events are excluded from historical artifacts. The latest pending action and the active cart remain separate. Current limits and revisions are checked when an earlier card is added. The browser replaces transient SSE state with journal-backed messages after reconciliation.
 
-On a cross-restaurant selection, the browser names both restaurants and asks whether to keep the cart or replace it. Conversational switches use a distinct, expiring pending action with an exact dish ID and cart version. Both paths call the same MCP operation. Within the existing profile and cart transaction, replacement removes the old lines and their item-specific quantity targets, validates the new line, preserves order-level limits and advances the cart version. Any rejection rolls back the entire change. A successful change makes the old checkout preview stale. Checkout still requires its own approval.
+For a non-empty cart, the browser names both restaurants and asks whether to keep the cart or replace it. Conversational switches use a distinct, expiring pending action with an exact dish ID and cart version. Both paths call the same MCP operation. Replacement removes the old lines and their item-specific quantity targets, validates the new line, preserves order-level limits and advances the cart version in one transaction. A rejected replacement rolls back, and a successful replacement invalidates the old preview. Removing the last line releases the restaurant binding, so the next eligible add can use a different venue.
 
 ## Phase 7.2 contextual catalog decisions
 
@@ -476,7 +476,7 @@ Numeric refinements compare with an explicitly identified card, or the lower med
 
 Restaurant decisions use `search_restaurants` and the restaurant's own rating. Fastest refers to the shortest ETA among eligible dishes. Affordability uses the minimum eligible dish price. A resolved menu uses `get_menu`. Pairing uses `search_dishes` with a single restaurant ID and the remaining combined budget. The main dish and its variants are excluded. When the initial proposal lacks side names, an optional Gemini ranking selects IDs from the verified eligible same-restaurant candidates. The read path cannot add a dish.
 
-Advisory replies identify the actual filter or ask one question when the criterion is missing. Value ranking uses paise per rating point with a denominator floor of one, followed by rating, ETA and stable ID. That heuristic applies only to the displayed comparison set. The response cannot establish portion weight or allergen cross-contact information. Bounded catalog retrieval and the available data limit each comparison.
+Restaurant advisory replies use the displayed rating, eligible starting price or delivery estimate. A comparison naming two dishes in the current message takes precedence over earlier restaurant context and uses bounded eligible catalog lookups for both dish families. Dish-only phrases route to read-only discovery when a proposed cart edit lacks explicit user intent. Value ranking uses paise per rating point within the displayed comparison set, followed by rating, ETA and stable ID. Catalog data omits portion weights and allergen cross-contact information.
 
 ## Phase 8 evaluation boundary
 
@@ -496,24 +496,21 @@ The Web Speech API lives in the browser. The composer accepts editable English (
 
 ## Deployment and limitations
 
-Phase 10.1 prepares the Render and Vercel configurations. The competition release uses Neon’s pooled owner connection for runtime and the direct owner connection for migrations and private seeding. Both use certificate and hostname verification. The owner has broad database privileges and the restricted runtime role is deferred. Browser access stays on the Vercel origin through the Node streaming proxy, while external MCP clients connect directly to Render. The Render start script uses loopback for Genie's internal MCP. [Production settings and acceptance gates](docs/deployment-phase-10.1.md)
+Vercel serves the frontend, Render hosts FastAPI and public MCP, and Neon stores the catalog and commerce state. The competition release uses Neon’s pooled owner connection for runtime and the direct owner connection for migrations and private seeding. Both verify the certificate and hostname. The runtime owner role retains broad database privileges. Browser access stays on the Vercel origin through the Node streaming proxy, while external MCP clients connect directly to Render. Genie connects to its MCP server on loopback. [Production settings](docs/deployment-phase-10.1.md) · [Public endpoints](README.md#live-submission)
 
 ```mermaid
 flowchart LR
     GitHub[Public GitHub repo] --> CI[GitHub Actions]
-    CI -->|Verified web build| V[Vercel frontend]
-    CI -->|Approved backend release| R[Render ASGI service]
+    GitHub -->|Automatic deploy from main| V[Vercel frontend]
+    GitHub -->|Manual deploy of approved commit| R[Render ASGI service]
     Users[Web users] --> V
-    V -->|Auth routes| R
-    Users -->|Authenticated HTTPS and SSE| R
+    V -->|Proxied HTTPS API and SSE| R
     Inspector[Evaluator and MCP Inspector] -->|TLS /mcp| R
     R -->|Runtime TLS connection| N[(Neon PostgreSQL)]
     Release[Approved migrations and seed] -->|Direct connection| N
     R --> G[Gemini API]
 ```
 
-Create a public GitHub repository after the brief unlocks. Use CI on Linux with a disposable PostgreSQL service, lockfile installs, unit and contract tests, frontend build and Playwright once the app exists. Keep live LLM smoke tests opt-in or in protected jobs. Deploy the frontend on Vercel and keep long-lived chat traffic on the Render service. Use Neon near the backend, TLS connections, an app role with bounded pool, and a direct migration role. Back up first when migrating durable data; run a single approved migration/seed job, check readiness, and keep application changes compatible across release rollback. Use an always-on backend tier for the judging window if approved. Verify cold-start and timeouts if a free tier is used. Test public `/mcp`, exact auth headers, SSE delivery through ingress and order progress after a restart. [GitHub Actions PostgreSQL guide](https://docs.github.com/en/actions/tutorials/use-containerized-services/create-postgresql-service-containers) · [Vercel Next.js guide](https://vercel.com/docs/frameworks/full-stack/nextjs) · [Render deploys](https://render.com/docs/deploys) · [Render free tier](https://render.com/docs/free) · [Neon pooling](https://neon.com/docs/connect/connection-pooling)
+GitHub Actions runs Linux backend checks with disposable PostgreSQL and builds the frontend. Browser and live LLM verification run separately. Render's Free service can spin down when idle. The documented release procedure checks readiness and covers migrations and rollback. [Render free tier](https://render.com/docs/free) · [Deployment runbook](docs/deployment-phase-10.1.md)
 
-Use the authorized dataset artifact or a verified private source in deployment until redistribution rights are established. Record source checksums and version. Keep deploy URLs and client connection steps in README after verification. Simulation, inferred location, limited ingredient metadata and client-side external consent are documented limits. MCP clients need configured bearer-header support. OAuth discovery and broad client compatibility would be separately evaluated if an organizer requires them.
-
-Use incremental release gates. After local Phase 1 verification, request approval for a dedicated backend foundation environment and verify its public health checks. In Phase 5, request approval to deploy and run Inspector against public /mcp. After Phase 7, request approval to deploy the primary frontend and verify the main user journey. Phase 10 covers final integration and production verification after the approved feature set is complete. No external deployment is authorized by plan approval alone.
+The organizer dataset is seeded from a private source and its checksums are recorded in the runbook. Orders are simulated, ETA can use inferred location, and ingredient metadata is limited. External MCP clients own the human approval interaction and need bearer-header support.
