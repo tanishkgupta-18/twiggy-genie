@@ -17,6 +17,7 @@ fi
 export MCP_INTERNAL_URL="http://127.0.0.1:${PORT}/mcp"
 export ALLOWED_MCP_HOSTS="${ALLOWED_MCP_HOSTS},127.0.0.1:${PORT}"
 
-uv run --directory backend --locked --no-dev python -m scripts.production_db --competition-runtime
+unset VIRTUAL_ENV
+uv run --directory backend --locked --no-dev python -m scripts.production_db --competition-runtime --probe
 exec uv run --directory backend --locked --no-dev uvicorn app.main:create_app \
   --factory --host 0.0.0.0 --port "${PORT}" --workers 1 --no-proxy-headers --no-access-log

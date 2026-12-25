@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.commerce_policy import CommerceError, utc_now
 from app.config import Settings
+from app.database import database_failure_details
 from app.order_models import Order, OrderItem, OrderStatus, OrderStatusEvent
 from app.order_schemas import (
     CatalogLabels,
@@ -98,15 +99,16 @@ def process_due_orders(engine: Engine, now: datetime, limit: int = 50) -> int:
 
 
 async def run_simulator(engine: Engine, stop: asyncio.Event, interval: float) -> None:
-    database_failed = False
+    last_failure: str | None = None
     while not stop.is_set():
         try:
             await asyncio.to_thread(process_due_orders, engine, utc_now())
-            database_failed = False
-        except SQLAlchemyError:
-            if not database_failed:
-                logger.warning("Order simulator cannot reach the order tables")
-                database_failed = True
+            last_failure = None
+        except SQLAlchemyError as exc:
+            details = database_failure_details(exc)
+            if details != last_failure:
+                logger.warning("Order simulator database operation failed: %s", details)
+                last_failure = details
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except TimeoutError:

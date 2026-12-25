@@ -4,12 +4,14 @@ import argparse
 import os
 import sys
 
+import psycopg
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 from app.config import Settings
+from app.database import database_failure_details, postgres_connect_args
 
 
 def require_tls_url(value: str, *, direct: bool) -> URL:
@@ -73,8 +75,21 @@ def main() -> int:
         print(exc, file=sys.stderr)
         return 1
     if args.probe:
+        connect_args = postgres_connect_args(
+            url,
+            connect_timeout=8,
+            bundled_ca=args.competition_runtime or settings.app_env in ("staging", "production"),
+        )
+        if args.competition_runtime:
+            source = "bundled CA" if "sslrootcert" in connect_args else "configured CA"
+            print(
+                f"PostgreSQL startup probe: libpq={psycopg.pq.version()} trust={source}", flush=True
+            )
         engine = create_engine(
-            url, poolclass=NullPool, connect_args={"connect_timeout": 5}, hide_parameters=True
+            url,
+            poolclass=NullPool,
+            connect_args=connect_args,
+            hide_parameters=True,
         )
         try:
             with engine.connect() as connection:
@@ -86,8 +101,10 @@ def main() -> int:
                 ):
                     print("The PostgreSQL TLS probe failed.", file=sys.stderr)
                     return 1
-        except SQLAlchemyError:
-            print("Could not verify the PostgreSQL TLS connection.", file=sys.stderr)
+        except SQLAlchemyError as exc:
+            print(
+                f"PostgreSQL startup probe failed: {database_failure_details(exc)}", file=sys.stderr
+            )
             return 1
         finally:
             engine.dispose()

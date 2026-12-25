@@ -1,6 +1,7 @@
 """FastAPI entry point and foundation health endpoints."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal, cast
@@ -19,7 +20,7 @@ from app.commerce_api import error_response, handle_commerce_error, is_commerce_
 from app.commerce_api import router as commerce_router
 from app.commerce_policy import CommerceError
 from app.config import Settings
-from app.database import check_database, create_database_engine
+from app.database import check_database, create_database_engine, database_failure_details
 from app.genie_api import router as genie_router
 from app.genie_provider import GeminiProvider, IntentProvider
 from app.genie_runtime import GenieRuntime
@@ -27,6 +28,8 @@ from app.mcp_server import MCP_PATH, MCPMount, create_mcp_runtime
 from app.order_api import router as orders_router
 from app.order_lifecycle import run_simulator
 from app.personalization import router as personalization_router
+
+logger = logging.getLogger(__name__)
 
 
 class Liveness(BaseModel):
@@ -49,6 +52,7 @@ def create_app(
         engine = create_database_engine(configuration)
         app.state.settings = configuration
         app.state.database_engine = engine
+        app.state.readiness_failure = None
         mcp_runtime = create_mcp_runtime(configuration, engine)
         app.state.mcp_runtime = mcp_runtime
         genie = (
@@ -156,9 +160,14 @@ def create_app(
 
         try:
             check_database(engine)
-        except SQLAlchemyError:
+        except SQLAlchemyError as exc:
+            details = database_failure_details(exc)
+            if request.app.state.readiness_failure != details:
+                logger.warning("Database readiness failed: %s", details)
+                request.app.state.readiness_failure = details
             response.status_code = 503
             return Readiness(status="not_ready", database="unavailable")
+        request.app.state.readiness_failure = None
         return Readiness(status="ready", database="reachable")
 
     return app

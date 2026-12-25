@@ -5,6 +5,7 @@ requires-python = ">=3.11,<3.12"
 dependencies = [
     "alembic==1.20.1",
     "argon2-cffi==25.1.0",
+    "certifi==2026.11.20",
     "cryptography==51.0.1",
     "email-validator==2.4.0",
     "fastapi==0.168.4",
