@@ -681,6 +681,28 @@ async def test_mcp_high_value_and_one_commit_under_parallel_placement(live: Live
 
 
 @pytest.mark.anyio
+async def test_cart_accepts_another_restaurant_after_empty_transitions(live: Live) -> None:
+    owner = await mint(live, budget=600)
+    async with open_mcp_client(live.url, owner) as client:
+        initial = await run_tool(client, "add_to_cart", {"dish_id": "D0001"})
+        empty = await run_tool(
+            client, "remove_from_cart", {"dish_id": "D0001", "expected_version": initial["version"]}
+        )
+        assert empty["restaurant_id"] is None and empty["items"] == [] and empty["total_paise"] == 0
+        other = await run_tool(
+            client, "add_to_cart", {"dish_id": "D0012", "expected_version": empty["version"]}
+        )
+        assert other["restaurant_id"] == "R002"
+        await run_tool(client, "clear_cart", {"expected_version": other["version"]})
+        await run_tool(client, "add_to_cart", {"dish_id": "D0001"})
+        preview = await run_tool(client, "preview_order")
+        await run_tool(client, "place_order", {"confirmation_id": preview["confirmation_id"]})
+        assert (await run_tool(client, "view_cart"))["cart"] is None
+        next_cart = await run_tool(client, "add_to_cart", {"dish_id": "D0012"})
+        assert next_cart["restaurant_id"] == "R002"
+
+
+@pytest.mark.anyio
 async def test_mcp_order_lifecycle_cancellation_and_replay(live: Live) -> None:
     owner, stranger = await asyncio.gather(mint(live), mint(live))
     async with (

@@ -128,21 +128,29 @@ class CartService:
             raise CommerceError(404, "CART_ITEM_NOT_FOUND", "Dish is not in the active cart")
         return line
 
-    def _bind_restaurant(self, cart: Cart, dish: Dish) -> None:
+    def _release_empty_restaurant(self, cart: Cart) -> bool:
+        if self.db.scalar(select(CartItem.dish_id).where(CartItem.cart_id == cart.id).limit(1)):
+            return False
+        self.db.execute(delete(CartQuantityTarget).where(CartQuantityTarget.cart_id == cart.id))
+        cart.restaurant_id = None
+        return True
+
+    def _bind_restaurant(self, cart: Cart, dish: Dish, *, adding: bool = False) -> None:
         if cart.restaurant_id is not None and cart.restaurant_id != dish.restaurant_id:
-            raise CommerceError(
-                409,
-                "CART_RESTAURANT_MISMATCH",
-                "Clear the cart before switching restaurants",
-                current_restaurant_id=cart.restaurant_id,
-                requested_restaurant_id=dish.restaurant_id,
-            )
+            if not (adding and self._release_empty_restaurant(cart)):
+                raise CommerceError(
+                    409,
+                    "CART_RESTAURANT_MISMATCH",
+                    "Clear the cart before switching restaurants",
+                    current_restaurant_id=cart.restaurant_id,
+                    requested_restaurant_id=dish.restaurant_id,
+                )
         if cart.restaurant_id is None:
             cart.restaurant_id = dish.restaurant_id
             self.db.flush()
 
     def _add_quantity(self, cart: Cart, dish: Dish, quantity: int) -> None:
-        self._bind_restaurant(cart, dish)
+        self._bind_restaurant(cart, dish, adding=True)
         line = self.db.get(CartItem, (cart.id, dish.id))
         if line is None:
             self.db.add(
@@ -207,6 +215,8 @@ class CartService:
     def remove(self, dish_id: str, expected_version: int | None = None) -> CartSummary:
         with self._edit(expected_version) as (profile, cart, _):
             self.db.delete(self._line(cart, dish_id))
+            self.db.flush()
+            self._release_empty_restaurant(cart)
             return self._finish(profile, cart, changed=True)
 
     def replace(self, command: ReplaceItem) -> CartSummary:
@@ -231,7 +241,11 @@ class CartService:
     def replace_restaurant(self, command: RestaurantReplacement) -> CartSummary:
         with self._edit(command.expected_version) as (profile, cart, _):
             dish = self._dish(command.dish_id)
-            if cart.restaurant_id is None or cart.restaurant_id == dish.restaurant_id:
+            if (
+                cart.restaurant_id is None
+                or cart.restaurant_id == dish.restaurant_id
+                or self._release_empty_restaurant(cart)
+            ):
                 raise CommerceError(409, "STALE_CART", "The cart restaurant has changed")
             if command.limits is not None:
                 self.apply_limits(profile, cart, command.limits)
@@ -416,7 +430,7 @@ class CartService:
         return CartSummary(
             id=cart.id,
             version=cart.version,
-            restaurant_id=cart.restaurant_id,
+            restaurant_id=cart.restaurant_id if items else None,
             items=items,
             total_paise=total,
             eta_minutes=eta,

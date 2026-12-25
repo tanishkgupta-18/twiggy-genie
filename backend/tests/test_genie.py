@@ -75,12 +75,16 @@ def proposal(kind: IntentKind, **fields: Any) -> Intent:
 SCRIPTS = {
     "something tasty": proposal(IntentKind.DISCOVER, preferences=["comfort"]),
     "Plain Jain Bowl for two": proposal(IntentKind.QUANTITY, quantity=2),
-    "Egg Bowl please": proposal(IntentKind.ADD, dish="Egg Bowl"),
+    "Egg Bowl please": proposal(IntentKind.QUANTITY, quantity=2),
     "Chinese dishes with no soy": proposal(IntentKind.DISCOVER, search_terms=["veg", "rice"]),
     "Add two of option 1 to my cart.": proposal(IntentKind.ADD, dish="Jain Plate"),
     "Recommend spicy vegetarian dishes.": proposal(IntentKind.DISCOVER, min_spice=3),
     "Something spicier and faster.": proposal(IntentKind.DISCOVER, objective="refine"),
     "Which restaurant has the best rating?": proposal(IntentKind.DISCOVER),
+    "Restaurant that I should avoid.": proposal(IntentKind.GENERAL, objective="compare"),
+    "Jain Plate vs Plain Jain Bowl compare them.": proposal(
+        IntentKind.DISCOVER, objective="restaurant", follows_context=True
+    ),
     "Which restaurant delivers fastest?": proposal(IntentKind.DISCOVER),
     "Show the menu of that restaurant.": proposal(IntentKind.DISCOVER, objective="menu"),
     "Why did you recommend this dish?": proposal(IntentKind.GENERAL),
@@ -385,6 +389,24 @@ async def test_genie_advice_explanation_and_pairing_are_read_only(genie_live: Li
         assert "allergens, diet, spice, price" in event(advisory, "message_delta")["text"]
         assert event(advisory, "turn_finished")["metrics"]["tool_calls"] == 0
         assert (await http.get("/api/cart")).json()["cart"] is None
+
+
+@pytest.mark.anyio
+async def test_restaurant_advice_and_explicit_dish_comparison(genie_live: Live) -> None:
+    async with httpx2.AsyncClient(base_url=genie_live.base, trust_env=False) as http:
+        user = await chat(http, budget=1000)
+        await user.send("Which restaurant has the best rating?")
+        advice = await user.send("Restaurant that I should avoid.")
+        assert (
+            "lowest listed rating among the displayed restaurants"
+            in event(advice, "message_delta")["text"]
+        )
+        compared = await user.send("Jain Plate vs Plain Jain Bowl compare them.")
+        items = event(compared, "recommendations")["items"]
+        assert [item["dish"]["id"] for item in items] == ["D0001", "D0012"]
+        assert "Plain Jain Bowl" in event(compared, "message_delta")["text"]
+        assert (await http.get("/api/cart")).json()["cart"] is None
+        assert genie_live.count(Order) == 0
 
 
 @pytest.mark.anyio

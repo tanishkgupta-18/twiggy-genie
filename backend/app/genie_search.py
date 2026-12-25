@@ -145,6 +145,8 @@ def descriptive_dish(text: str, proposed_name: str | None) -> tuple[str, int | N
         )
         if re.fullmatch(r"[^?!.:,]{3,80}", name) and not vague_food_request(name):
             return name, quantity
+    if polite_name := re.fullmatch(r"([\w-]+(?: [\w-]+){1,5}) please", phrase, re.I):
+        return polite_name[1], None
     return None
 
 

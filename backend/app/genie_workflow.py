@@ -26,10 +26,12 @@ from app.commerce_schemas import (
 from app.genie_decisions import (
     advise,
     compare_candidates,
+    compare_named_dishes,
     contextual_search,
     dish_reference,
     ground_objective,
     historical_only,
+    literal_dish_comparison,
     pair,
     publish_context,
     show_restaurants,
@@ -457,7 +459,9 @@ class Workflow:
             choices = await self.candidates(
                 intent,
                 restricted_to=(
-                    self.cart.restaurant_id if self.cart and not intent.restaurant else None
+                    self.cart.restaurant_id
+                    if self.cart and self.cart.items and not intent.restaurant
+                    else None
                 ),
             )
             if not choices and self.cart and intent.dish and not intent.restaurant:
@@ -486,6 +490,7 @@ class Workflow:
             selected = choices[0]
         if (
             self.cart
+            and self.cart.items
             and self.cart.restaurant_id
             and self.cart.restaurant_id != selected.dish.restaurant_id
         ):
@@ -893,16 +898,10 @@ async def interpret(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphSt
     if not explicit_edit(work.text) and proposal.objective == "dish":
         described = descriptive_dish(work.text, proposal.dish)
         if described and (
-            proposal.kind is IntentKind.ADD
+            proposal.kind in MUTATING
             or (
                 described[1] is not None
-                and proposal.kind
-                in {
-                    IntentKind.DISCOVER,
-                    IntentKind.GENERAL,
-                    IntentKind.QUANTITY,
-                    IntentKind.INCREASE,
-                }
+                and proposal.kind in {IntentKind.DISCOVER, IntentKind.GENERAL}
             )
         ):
             proposal.kind = IntentKind.DISCOVER
@@ -1109,6 +1108,9 @@ async def execute(state: GraphState, *, runtime: Runtime[Workflow]) -> GraphStat
 
 async def decide_catalog(work: Workflow, intent: Intent) -> None:
     previous = contextual_search(work)
+    if intent.objective == "compare" and (names := literal_dish_comparison(work.text)):
+        await compare_named_dishes(work, intent, names)
+        return
     if intent.objective in {"restaurant", "menu"}:
         await show_restaurants(work, intent, previous)
         return

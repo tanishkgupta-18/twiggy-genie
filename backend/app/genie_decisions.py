@@ -35,7 +35,9 @@ COMPARATIVES = {
 }
 EXPLAIN = re.compile(r"\b(?:why|kyun|kyon)\b", re.I)
 ADVICE = re.compile(
-    r"\b(?:(?:which|what)\b[^?]{0,45}\bavoid|should i (?:choose|pick|eat)|which one should)\b", re.I
+    r"\b(?:(?:which|what|restaurants?)\b[^?]{0,45}\bavoid"
+    r"|should i (?:choose|pick|eat)|which one should)\b",
+    re.I,
 )
 CONTEXT = re.compile(r"\b(?:these|those|both|same|this|that|inme|previous|of them)\b", re.I)
 VENUE = re.compile(r"\b(?:restaurants?|kaunsa restaurant)\b", re.I)
@@ -56,12 +58,37 @@ def historical_only(text: str) -> bool:
     return not explicit_edit(text) and bool(EXPLAIN.search(text) or ADVICE.search(text))
 
 
+def literal_dish_comparison(text: str) -> tuple[str, str] | None:
+    phrase = text.strip().rstrip(".!?")
+    if VENUE.search(phrase):
+        return None
+    phrase = re.sub(r"\s+(?:compare them|please compare them)$", "", phrase, flags=re.I)
+    matched = re.fullmatch(
+        r"(?:please\s+)?(?:compare\s+)?([^?!.]{1,80}?)\s+(?:vs\.?|versus)\s+([^?!.]{1,80})",
+        phrase,
+        re.I,
+    ) or re.fullmatch(r"compare\s+([^?!.]{1,80}?)\s+and\s+([^?!.]{1,80})", phrase, re.I)
+    if not matched:
+        return None
+    first, second = (name.strip() for name in matched.groups())
+    if any(
+        CONTEXT.search(name) or ORDINAL.fullmatch(name) or normalized_name(name) in {"it", "them"}
+        for name in (first, second)
+    ):
+        return None
+    return first, second
+
+
 def ground_objective(intent: Intent, text: str) -> None:
     if explicit_edit(text):
         return
     phrase = text.casefold()
     changes = [name for name, pattern in COMPARATIVES.items() if re.search(pattern, phrase)]
-    if EXPLAIN.search(phrase):
+    if pair_names := literal_dish_comparison(text):
+        intent.objective = "compare"
+        intent.references = list(pair_names)
+        intent.follows_context = False
+    elif EXPLAIN.search(phrase):
         intent.objective = "explain"
     elif ADVICE.search(phrase):
         intent.objective = "advice"
@@ -73,6 +100,7 @@ def ground_objective(intent: Intent, text: str) -> None:
                 ("spice", r"spic|tikha|teekha"),
                 ("price", r"price|budget|cost|expensive"),
                 ("eta", r"slow|delivery|eta"),
+                ("rating", r"rat(?:ed|ing|ings)"),
             )
             criterion = next((key for key, pattern in criteria if re.search(pattern, phrase)), None)
             intent.criterion = Intent.model_validate(
@@ -602,6 +630,33 @@ async def pair(work: "Workflow", intent: Intent, previous: SearchContext | None)
     )
 
 
+async def compare_named_dishes(work: "Workflow", intent: Intent, names: tuple[str, str]) -> None:
+    selected: list[Recommendation] = []
+    missing: list[str] = []
+    for name in names:
+        query = Intent(kind=intent.kind, dish=name)
+        matches = await work.discover(query, expanded=True)
+        exact = next((item for item in matches if family(item.dish.name) == family(name)), None)
+        if exact is None:
+            missing.append(name)
+        else:
+            selected.append(exact)
+    if missing:
+        work.result = (
+            "I couldn't verify an eligible exact match for "
+            + " and ".join(missing)
+            + " within your current limits."
+        )
+        return
+    await work.suggest(selected)
+    publish_context(
+        work, SearchContext(intent=intent, limits=work.saved.constraints, dishes=selected)
+    )
+    work.result = (
+        "Here are the eligible catalog matches: " + "; ".join(map(dish_facts, selected)) + "."
+    )
+
+
 def advise(
     work: "Workflow", intent: Intent, previous: SearchContext | None, items: list[Recommendation]
 ) -> None:
@@ -632,6 +687,38 @@ def advise(
         )
         return
     if not items:
+        if previous and previous.restaurants and intent.advice_goal == "avoid":
+            venue_criterion = intent.criterion or "rating"
+            labels = {
+                "rating": "lowest listed rating",
+                "price": "highest starting price",
+                "eta": "slowest estimated delivery",
+            }
+            if venue_criterion not in labels:
+                work.ask(
+                    "Which restaurant's dishes should I check for that restriction?", retain=True
+                )
+                return
+            rows = [row.restaurant for row in previous.restaurants]
+            candidate = min(
+                rows,
+                key=lambda row: (
+                    {
+                        "rating": row.rating,
+                        "price": -row.min_price_paise,
+                        "eta": -row.min_eta_minutes,
+                    }[venue_criterion],
+                    row.id,
+                ),
+            )
+            work.result = (
+                f"If you want to avoid the {labels[venue_criterion]} "
+                "among the displayed restaurants, "
+                f"skip {candidate.name}. It has a listed rating of {candidate.rating:g}/5, "
+                f"eligible dishes from {rupees(candidate.min_price_paise)}, and "
+                f"a fastest eligible estimate of {candidate.min_eta_minutes} minutes."
+            )
+            return
         work.ask("Which dishes would you like me to compare?", retain=True)
         return
     if intent.advice_goal == "avoid":

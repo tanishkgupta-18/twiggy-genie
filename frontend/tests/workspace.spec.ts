@@ -509,6 +509,43 @@ test("historical cards survive navigation and switching requires a fresh confirm
   await shot(page, "phase71-history-mobile");
 });
 
+test("historical cards can add from another restaurant after emptying, clearing and checkout", async ({
+  page,
+}) => {
+  test.skip(real);
+  await createAccount(page, 1000);
+  await start(page);
+  const cart = page.getByRole("complementary", { name: "Live cart" });
+  const cards = page.locator(".messages").getByRole("region", { name: "Recommended dishes" });
+  const dialog = page.getByRole("dialog", { name: "Switch restaurants?" });
+  await send(page, discovery);
+  await expect(cards).toHaveCount(1);
+  await send(page, "Suggest a sweet dish.");
+  await expect(cards).toHaveCount(2);
+  const first = cards.nth(0).getByRole("button", { name: `Add ${dish}`, exact: true });
+  const second = cards.nth(1).getByRole("button", { name: /^Add / }).first();
+  await first.click();
+  await cart.getByRole("button", { name: `Remove ${dish}` }).click();
+  await expect(cart.getByText("₹0", { exact: true })).toBeVisible();
+  await second.click();
+  await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("1");
+  await expect(dialog).toHaveCount(0);
+  await cart.getByRole("button", { name: "Clear cart" }).click();
+  await page
+    .getByRole("dialog", { name: "Clear your cart?" })
+    .getByRole("button", { name: "Clear cart" })
+    .click();
+  await expect(cart.getByText("₹0", { exact: true })).toBeVisible();
+  await first.click();
+  await expect(cart.getByText(dish, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Review order" }).click();
+  await page.getByRole("button", { name: "Confirm order", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Track order" })).toBeVisible();
+  await second.click();
+  await expect(cart.getByLabel("Quantity", { exact: true })).toHaveText("1");
+  await expect(dialog).toHaveCount(0);
+});
+
 test("restaurant, menu and advisory turns keep their original artifacts", async ({ page }) => {
   test.skip(real);
   const { token } = await createAccount(page);

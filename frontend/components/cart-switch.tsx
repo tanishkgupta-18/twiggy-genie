@@ -14,7 +14,11 @@ export function useCartSwitch(cart: Cart | null, submit: (control: CartControl) 
   } | null>(null);
 
   function add(item: Recommendation) {
-    if (!cart?.restaurant_id || cart.restaurant_id === item.dish.restaurant_id) {
+    if (
+      !cart?.items.length ||
+      !cart.restaurant_id ||
+      cart.restaurant_id === item.dish.restaurant_id
+    ) {
       submit({ operation: "add", dish_id: item.dish.id });
       return;
     }
